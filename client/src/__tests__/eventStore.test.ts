@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { useEventStore } from "../stores/eventStore";
 import { getAllLocalEvents } from "../lib/localStore";
+import * as api from "../lib/api";
+import type { User } from "../lib/types";
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 /** 等待 IndexedDB 的 fire-and-forget 写入落盘 */
@@ -118,3 +120,72 @@ describe("eventStore 单机模式（无服务器、无账号）", () => {
     expect(s.selfId).toBe("local");
   });
 });
+
+describe("eventStore 用户目录（日程归属可见性的数据来源）", () => {
+  const me: User = {
+    id: "uid-me",
+    username: "alice",
+    display_name: "爱丽丝",
+    timezone: "Asia/Shanghai",
+    color: "#FC5000",
+  };
+  const colleague: User = {
+    id: "uid-bob",
+    username: "bob",
+    display_name: "鲍勃",
+    timezone: "Asia/Shanghai",
+    color: "#524AE9",
+  };
+
+  const reset = () =>
+    useEventStore.setState({
+      users: [],
+      currentUser: null,
+      syncEnabled: false,
+      syncStatus: "local",
+    });
+
+  it("单机模式：refreshUsers 绝不发网络请求", async () => {
+    reset();
+    const spy = vi.spyOn(api.users, "list");
+    await useEventStore.getState().refreshUsers();
+    expect(spy).not.toHaveBeenCalled();
+    expect(useEventStore.getState().users).toEqual([]);
+  });
+
+  it("已连接：拉取并写入目录", async () => {
+    reset();
+    useEventStore.setState({ syncEnabled: true, currentUser: me });
+    vi.spyOn(api.users, "list").mockResolvedValue([me, colleague]);
+    await useEventStore.getState().refreshUsers();
+    expect(useEventStore.getState().users.map((u) => u.id)).toEqual(["uid-me", "uid-bob"]);
+  });
+
+  it("自己不在服务端目录里时保底补入，避免自己的日程显示成“未知同事”", async () => {
+    reset();
+    useEventStore.setState({ syncEnabled: true, currentUser: me });
+    vi.spyOn(api.users, "list").mockResolvedValue([colleague]);
+    await useEventStore.getState().refreshUsers();
+    const ids = useEventStore.getState().users.map((u) => u.id);
+    expect(ids).toContain("uid-me");
+    expect(ids).toContain("uid-bob");
+  });
+
+  it("目录拉取失败：保留旧名单，不清空、不改变同步状态", async () => {
+    reset();
+    useEventStore.setState({ syncEnabled: true, currentUser: me, users: [colleague] });
+    vi.spyOn(api.users, "list").mockRejectedValue(new Error("network down"));
+    await expect(useEventStore.getState().refreshUsers()).resolves.toBeUndefined();
+    expect(useEventStore.getState().users).toEqual([colleague]);
+    expect(useEventStore.getState().syncStatus).toBe("local");
+  });
+
+  it("断开同步后清空目录，不再沿用上一个账号可见的同事名单", () => {
+    reset();
+    useEventStore.setState({ syncEnabled: true, currentUser: me, users: [me, colleague] });
+    useEventStore.getState().disconnect();
+    expect(useEventStore.getState().users).toEqual([]);
+    expect(useEventStore.getState().currentUser).toBeNull();
+  });
+});
+

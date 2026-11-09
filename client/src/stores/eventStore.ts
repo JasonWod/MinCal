@@ -43,6 +43,8 @@ interface EventStore {
   deleteEvent: (id: string) => void;
   setUser: (user: User | null) => void;
   setUsers: (users: User[]) => void;
+  /** 拉取全员目录，用于把 owner_id 还原成“谁的名字 / 谁的身份色” */
+  refreshUsers: () => Promise<void>;
   setLocalPrefs: (partial: Partial<LocalPrefs>) => void;
   setSyncEnabled: (b: boolean) => void;
   setSyncStatus: (status: SyncStatus) => void;
@@ -121,6 +123,23 @@ export const useEventStore = create<EventStore>((set, get) => {
         syncEnabled: !!user,
       })),
     setUsers: (users) => set({ users }),
+
+    refreshUsers: async () => {
+      // 单机模式绝不发请求：没有账号时 /users 也无法鉴权，且必须保持零网络。
+      if (!get().syncEnabled) return;
+      try {
+        const list = await api.users.list();
+        // 自己不一定在目录里（例如刚注册尚未刷新），保底把自己的信息放进去，
+        // 否则自己的日程会被渲染成“未知同事”。
+        const self = get().currentUser;
+        const merged =
+          self && !list.some((u) => String(u.id) === String(self.id)) ? [self, ...list] : list;
+        set({ users: merged });
+      } catch {
+        // 目录拉取失败不影响事件同步：保留旧名单，宁可显示“未知同事”也不清空，
+        // 否则会连带丢失所有人的身份色。
+      }
+    },
     setLocalPrefs: (partial) => {
       const next = savePrefs(partial);
       set((s) => ({ localUser: next, selfId: recomputeSelfId(s.currentUser, next) }));
@@ -178,6 +197,8 @@ export const useEventStore = create<EventStore>((set, get) => {
       set({ syncStatus: "syncing" });
       try {
         await get().doPull();
+        // 目录与事件一起刷新：新入职同事的颜色才能立刻生效。
+        void get().refreshUsers();
         connectWS();
       } catch {
         set({ syncStatus: "offline" });
@@ -248,7 +269,8 @@ export const useEventStore = create<EventStore>((set, get) => {
       api.clearToken();
       ws?.close();
       ws = null;
-      set({ currentUser: null, syncEnabled: false, syncStatus: "local", pendingCount: 0 });
+      // 断开后清掉目录，避免继续用上一个账号可见的同事名单渲染归属
+      set({ currentUser: null, users: [], syncEnabled: false, syncStatus: "local", pendingCount: 0 });
       set((s) => ({ selfId: recomputeSelfId(null, s.localUser) }));
     },
   };
