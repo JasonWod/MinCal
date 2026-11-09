@@ -3,51 +3,74 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------------------------------------------------------------------------
+ * Design tokens — Caldera（参考 styles.refero.design/style/fe8cd）
+ *
+ * 石灰华暖色画布 + 黑曜石文字 + 熔橙强调；刻意「扁平、不带阴影」。
+ * 与旧 macOS 风格（indigo #4F46E5）的最大差异：颜色不再兼任品牌装饰，
+ * 身份色专门用于区分“人”。
+ *
+ * 对原系统的两处刻意缩放（已在 PRD 记录）：
+ *  1. Caldera 卡片圆角 40px 是按大版面网页定的；本客户端托盘弹窗仅 360px 宽，
+ *     照搬会显得畸形，故主面板圆角缩到 24px，控件仍用 pill(999px)。
+ *  2. 「无阴影」会让悬浮窗在桌面上失去边界，因此浮层改用 1px 描边环（仍然扁平）。
+ * ------------------------------------------------------------------------ */
 :root {
-  /* Light mode */
-  --bg-primary: #F5F5F7;
-  --bg-secondary: #FFFFFF;
-  --bg-tertiary: #E8E8ED;
-  --text-primary: #1D1D1F;
-  --text-secondary: #6E6E73;
-  --text-tertiary: #86868B;
-  --accent: #4F46E5;
-  --accent-soft: rgba(79, 70, 229, 0.1);
-  --border: rgba(0, 0, 0, 0.08);
-  --shadow-popup: 0 8px 30px rgba(0, 0, 0, 0.12);
-  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.06);
-  --shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.1);
+  /* Light mode — 石灰华 / 浮石 */
+  --bg-primary: #e2e2df;    /* pumice: 页面画布 */
+  --bg-secondary: #f7f6f2;  /* limestone: 卡片 / 浮层 */
+  --bg-tertiary: #d5d4cf;   /* 深一档浮石: 输入槽 / 轨道 */
+  --text-primary: #070607;   /* obsidian */
+  --text-secondary: #4a4645;
+  --text-tertiary: #7a756f;
+  --accent: #fc5000;         /* ember */
+  --accent-soft: rgba(252, 80, 0, 0.12);
+  --plasma: #524ae9;         /* 仅用于重点展示，绝不用作普通控件色 */
+  --sulfur: #f5f28e;        /* 标签 / 高亮 */
+  --border: rgba(7, 6, 7, 0.14);
+
+  /* 扁平：卡片不投影；悬浮窗用描边环替代阴影 */
+  --shadow-popup: 0 0 0 1px rgba(7, 6, 7, 0.2);
+  --shadow-card: none;
+  --shadow-card-hover: none;
+
   --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-lg: 24px;
   --radius-pill: 999px;
-  --glass-bg: rgba(255, 255, 255, 0.75);
-  --glass-blur: blur(30px) saturate(180%);
+  --glass-bg: rgba(247, 246, 242, 0.94);
+  --glass-blur: blur(16px) saturate(120%);
 
-  /* Event colors */
-  --event-blue: #4F46E5;
-  --event-green: #10B981;
-  --event-orange: #F59E0B;
-  --event-purple: #8B5CF6;
-  --event-red: #EF4444;
-  --event-pink: #EC4899;
+  /* 身份色板（与 src/lib/identity.ts IDENTITY_COLORS 一一对应）
+     旧 --event-* 令牌已废弃：颜色改为跟“人”走，不再跟事件类型走。 */
+  --id-ember: #fc5000;
+  --id-plasma: #524ae9;
+  --id-sulfur: #f5f28e;
+  --id-charred: #2e2a2b;
+  --id-pumice: #c9c7c2;
+  --id-deep-ember: #a93400;
+  --id-plasma-light: #8a84f2;
 }
 
+/* 深色 = Caldera “熔岩余烬落在黑曜石上” */
 .dark {
-  --bg-primary: #1C1C1E;
-  --bg-secondary: #000000;
-  --bg-tertiary: #2C2C2E;
-  --text-primary: #F5F5F7;
-  --text-secondary: #A1A1A6;
-  --text-tertiary: #6E6E73;
-  --accent: #5E5CE6;
-  --accent-soft: rgba(94, 92, 230, 0.15);
-  --border: rgba(255, 255, 255, 0.1);
-  --shadow-popup: 0 8px 30px rgba(0, 0, 0, 0.4);
-  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.2);
-  --shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.3);
-  --glass-bg: rgba(28, 28, 30, 0.75);
-  --glass-blur: blur(30px) saturate(180%);
+  --bg-primary: #070607;    /* obsidian */
+  --bg-secondary: #171512;
+  --bg-tertiary: #24211d;
+  --text-primary: #ffffff;   /* chalk */
+  --text-secondary: #b9b4ad;
+  --text-tertiary: #8a857e;
+  --accent: #fc5000;
+  --accent-soft: rgba(252, 80, 0, 0.18);
+  --plasma: #8a84f2;
+  --sulfur: #f5f28e;
+  --border: rgba(255, 255, 255, 0.14);
+
+  --shadow-popup: 0 0 0 1px rgba(255, 255, 255, 0.18);
+  --shadow-card: none;
+  --shadow-card-hover: none;
+  --glass-bg: rgba(23, 21, 18, 0.94);
+  --glass-blur: blur(16px) saturate(120%);
 }
 
 * {
@@ -146,12 +169,16 @@ select[disabled] {
   opacity: 0.85;
 }
 
-/* Card hover */
+/* Card hover
+ * Caldera 是扁平体系：悬停用「底色变化」表达，不用阴影。
+ * 注意：组件里不能再直接写 inline background，否则会压过这里的 :hover 规则；
+ * 改为传 --base-bg / --hover-bg 两个自定义属性（组件可按忙碌态覆盖）。 */
 .card-hover {
-  transition: box-shadow 150ms ease, background 150ms ease;
+  background: var(--base-bg, transparent);
+  transition: background 150ms ease;
 }
 .card-hover:hover {
-  box-shadow: var(--shadow-card-hover);
+  background: var(--hover-bg, var(--accent-soft));
 }
 
 /* Segmented control */
@@ -173,9 +200,10 @@ select[disabled] {
   background: transparent;
 }
 .segmented button.active {
+  /* 扁平：选中态不投影，用石灰华底 + 熔橙文字表达 */
   background: var(--bg-secondary);
-  color: var(--text-primary);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* Event color bar */

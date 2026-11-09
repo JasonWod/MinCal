@@ -18,6 +18,49 @@ function parseRules(src: string) {
 
 const rules = parseRules(clean);
 
+describe("index.css: Caldera 主题令牌（防止旧 indigo 配色回潮）", () => {
+  // 注意：首条规则的 selector 会把前面的 @tailwind 语句一起吞进来，
+  // 因此这里用“以 :root / .dark 结尾”来定位，而不是全等。
+  const rootRule = rules.find((r) => /:root$/.test(r.sel));
+  const darkRule = rules.find((r) => /\.dark$/.test(r.sel));
+
+  it("不再存在 macOS 旧强调色 indigo #4F46E5", () => {
+    expect(clean).not.toMatch(/#4F46E5/i);
+    expect(clean).not.toMatch(/#5E5CE6/i);
+  });
+
+  it("强调色为熔橙 #fc5000，明暗两套一致", () => {
+    expect(rootRule).toBeDefined();
+    expect(darkRule).toBeDefined();
+    expect(rootRule!.decl).toMatch(/--accent:\s*#fc5000/i);
+    expect(darkRule!.decl).toMatch(/--accent:\s*#fc5000/i);
+  });
+
+  it("扁平体系：卡片不投影", () => {
+    expect(rootRule!.decl).toMatch(/--shadow-card:\s*none/);
+    expect(rootRule!.decl).toMatch(/--shadow-card-hover:\s*none/);
+    expect(darkRule!.decl).toMatch(/--shadow-card:\s*none/);
+  });
+
+  it("悬浮窗仍要可见边界（用描边环，不能是 none）", () => {
+    const popup = rootRule!.decl.match(/--shadow-popup:([^;]+)/);
+    expect(popup).toBeTruthy();
+    expect(popup![1].trim()).not.toBe("none");
+  });
+
+  it("主面板圆角缩到 24px（未照搬网页版 40px）", () => {
+    expect(rootRule!.decl).toMatch(/--radius-lg:\s*24px/);
+    expect(rootRule!.decl).toMatch(/--radius-pill:\s*999px/);
+  });
+
+  it("悬停用底色变化表达，不用阴影", () => {
+    const hover = rules.find((r) => r.sel === ".card-hover:hover");
+    expect(hover).toBeDefined();
+    expect(hover!.decl).toMatch(/background:/);
+    expect(hover!.decl).not.toMatch(/box-shadow/);
+  });
+});
+
 describe("index.css: 可编辑控件必须恢复文本选择", () => {
   it("存在同时覆盖 input/textarea/select/contenteditable 且声明 user-select: text 的规则", () => {
     const target = rules.find((r) => {
