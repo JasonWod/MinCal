@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.auth.router import router as auth_router
 from app.events.router import router as events_router
 from app.sync.router import router as sync_router
+from app.users.router import router as users_router
 from app.authz import PolicyError
 from app.config import get_settings
 from app.db.init_db import init_db
@@ -65,6 +66,8 @@ logging.getLogger("uvicorn.access").addFilter(TokenScrubbingFilter())
 app.include_router(auth_router, prefix="/auth")
 app.include_router(events_router)
 app.include_router(sync_router)
+# 用户目录：客户端需要它把 owner_id 还原成“谁的名字 / 谁的身份色”
+app.include_router(users_router)
 
 
 @app.on_event("startup")
