@@ -2,17 +2,9 @@ import type { MouseEvent } from "react";
 import type { EventItem as EventItemType } from "../../lib/types";
 import { useEventStore } from "../../stores/eventStore";
 import { isOtherBusy } from "../../lib/eventUtils";
+import { resolveOwner, eventDisplayColor, type OwnerContext } from "../../lib/identity";
 import { parseISO, format } from "date-fns";
 import { Lock } from "lucide-react";
-
-const COLOR_MAP: Record<string, string> = {
-  blue: "#4F46E5",
-  green: "#10B981",
-  orange: "#F59E0B",
-  purple: "#8B5CF6",
-  red: "#EF4444",
-  pink: "#EC4899",
-};
 
 export function EventItem({
   event,
@@ -26,15 +18,20 @@ export function EventItem({
   onMenu?: (event: EventItemType, e: MouseEvent) => void;
 }) {
   const selfId = useEventStore((s) => s.selfId);
+  const users = useEventStore((s) => s.users);
+  const localUser = useEventStore((s) => s.localUser);
+
+  const ctx: OwnerContext = { users, selfId, localUser };
+  const owner = resolveOwner(event, ctx);
+  const barColor = eventDisplayColor(event, ctx);
+
   const start = parseISO(event.start_time);
   const end = parseISO(event.end_time);
-  const color = event.color || "blue";
-  const barColor = COLOR_MAP[color] || "#4F46E5";
 
   // 只有“别人的 busy 事件”才涂灰并隐去标题；自己的始终显示真实标题。
   const isBusy = isOtherBusy(event, selfId);
   // 别人的私有事件不展示；自己的私有事件照常展示（带锁标记）。
-  const isOwn = event.owner_id === selfId;
+  const isOwn = owner.isSelf;
   const isOthersPrivate = event.visibility === "private" && !isOwn;
 
   if (isOthersPrivate) return null;
@@ -45,9 +42,14 @@ export function EventItem({
     <div
       role="button"
       tabIndex={0}
-      aria-label={`事件 ${event.title}`}
+      aria-label={`事件 ${event.title}，所属 ${owner.name}`}
       className="flex items-center gap-2 px-2 py-2 rounded-lg card-hover pressable"
-      style={{ background: isBusy ? "var(--bg-tertiary)" : "transparent" }}
+      style={
+        {
+          // 交给 .card-hover 处理悬停（inline background 会压过 :hover 规则）
+          "--base-bg": isBusy ? "var(--bg-tertiary)" : "transparent",
+        } as React.CSSProperties
+      }
       onClick={() => onEdit?.(event)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -62,11 +64,8 @@ export function EventItem({
         onMenu(event, e);
       }}
     >
-      {/* Color bar */}
-      <div
-        className="event-bar h-6"
-        style={{ background: isBusy ? "var(--text-tertiary)" : barColor }}
-      />
+      {/* Color bar —— 跟“人”走，而不是跟事件类型走 */}
+      <div className="event-bar h-6" style={{ background: barColor }} />
 
       {/* Time */}
       <div className="flex flex-col min-w-[50px]">
@@ -80,6 +79,15 @@ export function EventItem({
           {format(end, "HH:mm")}
         </span>
       </div>
+
+      {/* 归属标签：解决“别人看不出这条日程是谁的” */}
+      <span
+        data-testid="event-owner"
+        className="text-[10px] leading-none px-1.5 py-1 rounded-full truncate max-w-[84px] shrink-0"
+        style={{ background: owner.color, color: owner.fg, fontWeight: 600 }}
+      >
+        {owner.isSelf ? "我" : owner.name}
+      </span>
 
       {/* Title */}
       <div className="flex-1 min-w-0">

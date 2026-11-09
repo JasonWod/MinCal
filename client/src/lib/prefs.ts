@@ -14,19 +14,33 @@ export interface LocalPrefs {
 const KEY = "mincal_prefs";
 const LOCAL_ID = "local";
 
+/** 旧 macOS 风格的默认身份色，已不在 Caldera 色板中 */
+const LEGACY_DEFAULT_COLORS = ["#4f46e5", "#5e5ce6"];
+const MIGRATED_COLOR = "#FC5000"; // ember
+
 const DEFAULTS: LocalPrefs = {
   id: LOCAL_ID,
   display_name: "本地用户",
   timezone: "Asia/Shanghai",
-  color: "#4F46E5",
+  color: MIGRATED_COLOR,
 };
+
+/**
+ * 把历史遗留的默认靛蓝迁到熔橙。
+ * 只迁移“当初的默认值”，用户自己挑过的其它颜色一律保留。
+ */
+function migrateColor(color: unknown): string {
+  const c = String(color ?? "").trim().toLowerCase();
+  if (!c || LEGACY_DEFAULT_COLORS.includes(c)) return MIGRATED_COLOR;
+  return String(color);
+}
 
 export function getPrefs(): LocalPrefs {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const p = JSON.parse(raw);
-      return { ...DEFAULTS, ...p, id: LOCAL_ID };
+      return { ...DEFAULTS, ...p, id: LOCAL_ID, color: migrateColor(p.color ?? DEFAULTS.color) };
     }
   } catch {
     /* ignore corrupt prefs */
