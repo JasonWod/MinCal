@@ -40,7 +40,15 @@ export function getPrefs(): LocalPrefs {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const p = JSON.parse(raw);
-      return { ...DEFAULTS, ...p, id: LOCAL_ID, color: migrateColor(p.color ?? DEFAULTS.color) };
+      // 关键：这里不再把 id 强行覆盖回 "local"。
+      // 登录成功后 prefs 存的是服务端账号 id，主窗口与托盘窗口因此
+      // 一开始就能算出同一个 selfId，不会各自漂回占位身份。
+      return {
+        ...DEFAULTS,
+        ...p,
+        id: String(p.id ?? DEFAULTS.id).trim() || DEFAULTS.id,
+        color: migrateColor(p.color ?? DEFAULTS.color),
+      };
     }
   } catch {
     /* ignore corrupt prefs */
@@ -49,7 +57,33 @@ export function getPrefs(): LocalPrefs {
 }
 
 export function savePrefs(partial: Partial<LocalPrefs>): LocalPrefs {
-  const next = { ...getPrefs(), ...partial, id: LOCAL_ID };
+  const next = { ...getPrefs(), ...partial };
+  // 空 id 一律退回占位身份，避免出现 null owner。
+  next.id = String(next.id ?? "").trim() || LOCAL_ID;
   localStorage.setItem(KEY, JSON.stringify(next));
   return next;
 }
+
+/** 登录成功后把服务端账号固化为本地身份（唯一来源）。 */
+export function bindIdentity(user: {
+  id: string;
+  display_name?: string | null;
+  color?: string | null;
+  timezone?: string | null;
+}): LocalPrefs {
+  return savePrefs({
+    id: String(user.id),
+    display_name: user.display_name ?? "",
+    color: user.color ?? MIGRATED_COLOR,
+    timezone: user.timezone ?? DEFAULTS.timezone,
+  });
+}
+
+/** 本机是否已经绑定过服务端账号（而非占位身份）。 */
+export function boundIdentityId(): string | null {
+  const id = getPrefs().id;
+  return id && id !== LOCAL_ID ? id : null;
+}
+
+/** 历史遗留的占位 owner，登录后需要重新绑回真实账号。 */
+export const PLACEHOLDER_OWNER_IDS = [LOCAL_ID, "unknown", ""];

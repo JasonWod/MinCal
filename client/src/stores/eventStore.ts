@@ -2,7 +2,7 @@ import { isOwnerOf } from "../lib/eventUtils";
 import { create } from "zustand";
 import type { EventItem, User, SyncStatus } from "../lib/types";
 import type { LocalPrefs } from "../lib/prefs";
-import { getPrefs, savePrefs } from "../lib/prefs";
+import { getPrefs, savePrefs, bindIdentity, PLACEHOLDER_OWNER_IDS } from "../lib/prefs";
 import {
   getAllLocalEvents,
   putLocalEvent,
@@ -120,13 +120,31 @@ export const useEventStore = create<EventStore>((set, get) => {
       set((s) => ({ events: s.events.map((e) => (e.id === event.id ? event : e)) })),
     deleteEvent: (id) =>
       set((s) => ({ events: s.events.filter((e) => e.id !== id) })),
-    setUser: (user) =>
-      set((s) => ({
-        currentUser: user,
-        selfId: recomputeSelfId(user, s.localUser),
-        syncEnabled: !!user,
-        version: s.currentUser?.id === user?.id ? s.version : 0,
-      })),
+    setUser: (user) => {
+      if (user) {
+        // 身份唯一来源：把服务端账号固化进 prefs。
+        // 主窗口与托盘窗口各持一份 store，但共用同一个 localStorage，
+        // 于是两边从一开始就算出同一个 selfId，不必等各自的 me() 返回，
+        // 也不会再出现“同一个人的日程被当成两个成员写的”。
+        const nextPrefs = bindIdentity(user);
+        set((s) => ({
+          localUser: nextPrefs,
+          currentUser: user,
+          selfId: String(user.id),
+          syncEnabled: true,
+          version: s.currentUser?.id === user?.id ? s.version : 0,
+        }));
+        // 把过去用占位身份写下的自有日程重新绑回真身，
+        // 否则它们会在绑定后变成“陌生同事”的日程。
+        void rebindPlaceholderOwnedEvents(String(user.id));
+      } else {
+        set((s) => ({
+          currentUser: null,
+          selfId: recomputeSelfId(null, s.localUser),
+          syncEnabled: false,
+        }));
+      }
+    },
     setUsers: (users) => set({ users }),
 
     refreshUsers: async () => {
@@ -155,12 +173,15 @@ export const useEventStore = create<EventStore>((set, get) => {
     setPendingCount: (n) => set({ pendingCount: n }),
 
     localCreate: async (data) => {
-      const { selfId, currentUser, localUser } = get();
+      const { selfId } = get();
       const now = new Date().toISOString();
       const event: EventItem = {
         id: crypto.randomUUID(),
         owner_id: selfId,
-        owner_display_name: currentUser?.display_name || localUser.display_name,
+        // 不再由客户端写 owner_display_name：名字属于身份，只有一个来源。
+        // 客户端自己拼名字正是“同一人被写成两个成员”的另一半成因
+        // （未登录时这里会落成默认值「本地用户」）。
+        // 显示时自己的名字取 prefs.display_name，他人取全员目录 / 服务端 join。
         title: (data.title as string) || "新事件",
         description: data.description as string | undefined,
         start_time: data.start_time as string,
@@ -369,6 +390,33 @@ function pendingChanges(): PendingChange[] {
 function savePending(changes: PendingChange[]) {
   localStorage.setItem(pendingKey(), JSON.stringify(changes));
 }
+/**
+ * 把历史上以占位身份（"local" / "unknown" / 空）写入的自有日程，重新绑到真实账号。
+ *
+ * 只修本机副本：服务端 owner_id 一直由 token 决定，本来就不会错；
+ * 要修的是本地 IndexedDB 里那批占位 owner，
+ * 否则固化新身份后，这些自己写的日程会被判成“陌生同事”的日程。
+ */
+async function rebindPlaceholderOwnedEvents(realId: string): Promise<void> {
+  try {
+    const local = await getAllLocalEvents();
+    const stale = local.filter((e) => {
+      const oid = String(e.owner_id ?? "").trim();
+      return oid !== realId && PLACEHOLDER_OWNER_IDS.includes(oid);
+    });
+    if (!stale.length) return;
+    const fixed = stale.map((e) => ({ ...e, owner_id: realId }));
+    await putAllLocalEvents(fixed);
+    const ids = new Set(fixed.map((e) => e.id));
+    useEventStore.setState((s) => ({
+      events: s.events.map((e) => (ids.has(e.id) ? { ...e, owner_id: realId } : e)),
+    }));
+  } catch (err) {
+    // 绑不动也不影响正确性：下次拉取时服务端会带回权威 owner_id。
+    console.warn("重新绑定占位归属失败，将由下次同步兜底", err);
+  }
+}
+
 let flushing: Promise<void> | null = null;
 async function flushPending() {
   if (flushing) return flushing;

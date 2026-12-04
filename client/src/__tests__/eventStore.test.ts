@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { useEventStore } from "../stores/eventStore";
 import { getAllLocalEvents } from "../lib/localStore";
+import { getPrefs } from "../lib/prefs";
+import { resolveOwner } from "../lib/identity";
 import * as api from "../lib/api";
 import type { User } from "../lib/types";
 
@@ -11,7 +13,7 @@ async function flush(times = 10) {
 }
 
 describe("eventStore 单机模式（无服务器、无账号）", async () => {
-  it("localCreate 落盘后写入内存，owner 归属本机，version=1", async () => {
+  it("localCreate 只写 owner_id，不再由客户端铸造署名（身份唯一来源）", async () => {
     await useEventStore.getState().localCreate({
       title: "评审会",
       start_time: "2026-10-26T02:00:00.000Z",
@@ -22,8 +24,19 @@ describe("eventStore 单机模式（无服务器、无账号）", async () => {
     expect(s.events).toHaveLength(1);
     expect(s.events[0].title).toBe("评审会");
     expect(s.events[0].owner_id).toBe("local");
-    expect(s.events[0].owner_display_name).toBe("本地用户");
+    // 客户端不再拼 owner_display_name。过去未登录时会把默认值「本地用户」
+    // 一路写进云端，与真实账号并存成“两个成员”，正是割裂 bug 的成因。
+    expect(s.events[0].owner_display_name).toBeUndefined();
     expect(s.events[0].version).toBe(1);
+
+    // 显示名统一由身份层解析：自己的日程取 prefs.display_name
+    const owner = resolveOwner(s.events[0], {
+      users: s.users,
+      selfId: s.selfId,
+      localUser: s.localUser,
+    });
+    expect(owner.isSelf).toBe(true);
+    expect(owner.name).toBe(getPrefs().display_name);
   });
 
   it("标题为空时回退为“新事件”，不会创建空条目", async () => {
@@ -187,6 +200,55 @@ describe("eventStore 用户目录（日程归属可见性的数据来源）", ()
     useEventStore.getState().disconnect();
     expect(useEventStore.getState().users).toEqual([]);
     expect(useEventStore.getState().currentUser).toBeNull();
+  });
+});
+
+describe("身份唯一来源：登录固化 selfId，不再出现“同一人被当成两个成员”", () => {
+  const realUser: User = {
+    id: "uid-real",
+    username: "carol",
+    display_name: "卡罗尔",
+    timezone: "Asia/Shanghai",
+    color: "#19A755",
+  };
+
+  it("登录前以占位身份写下的日程，登录后被重新绑回真身", async () => {
+    // 复现托盘窗口的时序：me() 尚未返回，本机身份仍是占位 "local"
+    localStorage.setItem(
+      "mincal_prefs",
+      JSON.stringify({ id: "local", display_name: "本地用户", color: "#FC5000" })
+    );
+    useEventStore.setState({
+      currentUser: null,
+      selfId: "local",
+      localUser: getPrefs(),
+      users: [],
+      events: [],
+    });
+
+    // 托盘此刻创建日程：过去会盖上 owner_id="local" 与默认署名「本地用户」
+    await useEventStore.getState().localCreate({
+      title: "托盘里写的日程",
+      start_time: "2026-10-26T02:00:00.000Z",
+      end_time: "2026-10-26T03:00:00.000Z",
+    });
+    const createdId = useEventStore.getState().events[0].id;
+    expect(useEventStore.getState().events[0].owner_id).toBe("local");
+
+    // 登录成功：身份固化为服务端账号
+    useEventStore.getState().setUser(realUser);
+    await flush();
+
+    const s = useEventStore.getState();
+    // selfId 由 prefs 唯一决定，两个窗口与重启后都算出同一个值
+    expect(s.selfId).toBe("uid-real");
+    expect(getPrefs().id).toBe("uid-real");
+
+    // 核心回归：占位身份写的日程被绑回真身，不再显示成另一位成员
+    const ev = s.events.find((e) => e.id === createdId)!;
+    expect(ev.owner_id).toBe("uid-real");
+    const owner = resolveOwner(ev, { users: s.users, selfId: s.selfId, localUser: s.localUser });
+    expect(owner.isSelf).toBe(true);
   });
 });
 
