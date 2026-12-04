@@ -37,6 +37,7 @@
   --warning: #8a5a00;
   --warning-soft: #fdf1d8;
   --success: #1f6b3a;
+  --success-soft: #e4f1e7;
   --scrim: rgba(7, 6, 7, 0.45);
   --scrollbar: #b3b1ab;
   --scrollbar-hover: #8a857e;
@@ -84,6 +85,7 @@
   --warning: #f2d9a4;
   --warning-soft: #3a2a08;
   --success: #a6d9b4;
+  --success-soft: #12301b;
   --scrim: rgba(0, 0, 0, 0.6);
   --scrollbar: #4a4642;
   --scrollbar-hover: #6f6963;
