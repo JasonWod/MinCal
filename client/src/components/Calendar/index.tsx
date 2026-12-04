@@ -7,41 +7,57 @@ import zhLocale from "@fullcalendar/core/locales/zh-cn";
 import { useEventStore } from "../../stores/eventStore";
 import { EventEditor, type EditorTarget } from "./EventEditor";
 import { Settings } from "../Settings";
+import { TeamPanel } from "../TeamPanel";
 import { ContextMenuLayer } from "../ContextMenu";
 import { showContextMenu, eventMenuEntries, item, sep } from "../../stores/menuStore";
 import { isOtherBusy, nextHalfHour } from "../../lib/eventUtils";
+import {
+  resolveOwner,
+  eventDisplayColor,
+  contrastText,
+  type OwnerContext,
+} from "../../lib/identity";
 import type { EventItem } from "../../lib/types";
 import { Plus, Settings as SettingsIcon, Users } from "lucide-react";
 
-const COLOR_MAP: Record<string, string> = {
-  blue: "#4F46E5",
-  green: "#10B981",
-  orange: "#F59E0B",
-  purple: "#8B5CF6",
-  red: "#EF4444",
-  pink: "#EC4899",
-};
+/**
+ * 把 store 事件转换成 FullCalendar 需要的结构。
+ *
+ * 归属可见性（本次修复核心）：
+ *  - 颜色跟“人”走：默认用所有者身份色，事件自带 color 仅作所有者显式覆盖
+ *  - 他人的事件标题冠上名字，让“这是谁的”在紧凑网格里一眼可读
+ *  - 他人 busy 事件仍脱敏成“忙碌”，但**照样冠名 + 用其身份色**，
+ *    否则团队里只能看到一片灰色，不知道是谁在忙
+ */
+export function toCalendarEvent(e: EventItem, ctx: OwnerContext) {
+  const masked = isOtherBusy(e, ctx.selfId);
+  const owner = resolveOwner(e, ctx);
+  const color = eventDisplayColor(e, ctx);
+  const label = masked ? "忙碌" : e.title;
+  const title = owner.isSelf ? label : `${owner.name} · ${label}`;
 
-/** 把 store 事件转换成 FullCalendar 需要的结构（含他人 busy 的脱敏显示） */
-export function toCalendarEvent(e: EventItem, selfId: string) {
-  const masked = isOtherBusy(e, selfId);
   return {
     id: e.id,
-    title: masked ? "忙碌" : e.title,
+    title,
     start: e.start_time,
     end: e.end_time,
     allDay: e.all_day,
-    backgroundColor: masked ? "#8E8E93" : COLOR_MAP[e.color ?? "blue"] ?? "#4F46E5",
-    borderColor: masked ? "#8E8E93" : COLOR_MAP[e.color ?? "blue"] ?? "#4F46E5",
-    textColor: "#FFFFFF",
+    backgroundColor: color,
+    borderColor: color,
+    textColor: contrastText(color),
     editable: !masked,
+    ownerName: owner.name,
+    ownerColor: owner.color,
+    isSelf: owner.isSelf,
   };
 }
 
 export function FullCalendar() {
-  const { events, syncStatus, currentUser, selfId } = useEventStore();
+  const { events, syncStatus, currentUser, selfId, users, localUser } = useEventStore();
+  const ownerCtx: OwnerContext = { users, selfId, localUser };
   const calendarRef = useRef<any>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showTeam, setShowTeam] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
 
   // 用 ref 保存最新事件，让日历回调（dateClick / eventClick）里始终读到最新数据，
@@ -81,8 +97,9 @@ export function FullCalendar() {
     const cal = fc();
     if (!cal || typeof cal.removeAllEvents !== "function") return;
     cal.removeAllEvents();
-    events.forEach((e) => cal.addEvent(toCalendarEvent(e, selfId), false));
-  }, [events, selfId]);
+    events.forEach((e) => cal.addEvent(toCalendarEvent(e, ownerCtx), false));
+    // users / localUser 必须进依赖：同事名单或自己的身份色变化后要重新上色
+  }, [events, selfId, users, localUser]);
 
   return (
     <div className="w-screen h-screen flex flex-col" style={{ background: "var(--bg-primary)" }}>
@@ -143,7 +160,8 @@ export function FullCalendar() {
             className="p-1.5 rounded-lg pressable"
             style={{ color: "var(--text-secondary)" }}
             aria-label="团队"
-            title={currentUser ? `已登录：${currentUser.display_name}` : "未连接同步服务器"}
+            title={currentUser ? `团队身份色：${currentUser.display_name}` : "未连接同步服务器"}
+            onClick={() => setShowTeam(true)}
           >
             <Users size={18} />
           </button>
@@ -227,6 +245,9 @@ export function FullCalendar() {
 
       {/* Settings overlay */}
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
+
+      {/* 团队身份色图例 */}
+      {showTeam && <TeamPanel onClose={() => setShowTeam(false)} />}
 
       {/* 主窗口自定义右键菜单，屏蔽 WebView2 默认浏览器菜单 */}
       <ContextMenuLayer
