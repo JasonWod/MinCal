@@ -196,6 +196,12 @@ export function EventEditor({
           </div>
         )}
 
+        {existing?.owner_display_name && (
+          <div className="text-xs" style={{ color: "var(--text-tertiary)" }}>
+            创建者：{existing.owner_display_name}
+          </div>
+        )}
+
         {/* Title */}
         <div>
           <label className="text-xs mb-1 block" style={{ color: "var(--text-secondary)" }}>

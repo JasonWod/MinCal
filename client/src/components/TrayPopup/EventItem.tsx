@@ -95,6 +95,11 @@ export function EventItem({
             <Lock size={10} className="inline ml-1" style={{ color: "var(--text-tertiary)" }} />
           )}
         </span>
+        {event.owner_display_name && (
+          <span className="text-[10px] truncate block" style={{ color: "var(--text-tertiary)" }}>
+            {event.owner_display_name}
+          </span>
+        )}
         {event.location && !isBusy && (
           <span className="text-xs truncate block" style={{ color: "var(--text-tertiary)" }}>
             {event.location}

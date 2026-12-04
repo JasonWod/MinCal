@@ -136,11 +136,12 @@ export const useEventStore = create<EventStore>((set, get) => {
     setPendingCount: (n) => set({ pendingCount: n }),
 
     localCreate: async (data) => {
-      const { selfId } = get();
+      const { selfId, currentUser, localUser } = get();
       const now = new Date().toISOString();
       const event: EventItem = {
         id: crypto.randomUUID(),
         owner_id: selfId,
+        owner_display_name: currentUser?.display_name || localUser.display_name,
         title: (data.title as string) || "新事件",
         description: data.description as string | undefined,
         start_time: data.start_time as string,
@@ -225,7 +226,12 @@ export const useEventStore = create<EventStore>((set, get) => {
             const rNewer =
               r.version > existing.version ||
               (r.version === existing.version && (r.updated_at || "") > (existing.updated_at || ""));
-            if (rNewer) map.set(r.id, r);
+            if (
+              rNewer ||
+              (!existing.owner_display_name && r.owner_display_name)
+            ) {
+              map.set(r.id, r);
+            }
           }
         }
         // Only surface others' events if they are not private.

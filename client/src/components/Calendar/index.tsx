@@ -27,9 +27,10 @@ const COLOR_MAP: Record<string, string> = {
 export function toCalendarEvent(e: EventItem, selfId: string) {
   const masked = isOtherBusy(e, selfId);
   const background = masked ? "#8E8E93" : COLOR_MAP[e.color ?? "blue"] ?? "#4F46E5";
+  const title = masked ? "忙碌" : e.title;
   return {
     id: e.id,
-    title: masked ? "忙碌" : e.title,
+    title: e.owner_display_name ? `${title} · ${e.owner_display_name}` : title,
     start: e.start_time,
     end: e.end_time,
     allDay: e.all_day,

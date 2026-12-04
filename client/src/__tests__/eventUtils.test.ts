@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { toCalendarEvent } from "../components/Calendar";
 import {
   isOtherBusy,
   isOwnerOf,
@@ -9,6 +10,29 @@ import {
   nextHalfHour,
   truncate,
 } from "../lib/eventUtils";
+
+describe("日历事件署名", () => {
+  it("他人忙碌事件的标题保留创建者姓名", () => {
+    const event = toCalendarEvent(
+      {
+        id: "event-1",
+        owner_id: "user-1",
+        owner_display_name: "张三",
+        title: "内部评审",
+        start_time: "2026-10-26T02:00:00.000Z",
+        end_time: "2026-10-26T03:00:00.000Z",
+        visibility: "busy",
+        all_day: false,
+        created_at: "2026-10-26T01:00:00.000Z",
+        updated_at: "2026-10-26T01:00:00.000Z",
+        version: 1,
+      },
+      "user-2"
+    );
+
+    expect(event.title).toBe("忙碌 · 张三");
+  });
+});
 
 describe("isOtherBusy —— 只有别人的 busy 事件才显示为灰色忙碌", () => {
   it("自己的 busy 事件不应被判定为 busy（回归：托盘里自己的日程被显示成 Busy）", () => {

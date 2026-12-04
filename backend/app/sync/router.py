@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.auth.deps import get_current_user, resolve_access_user
 from app.auth.jwt import decode_token
@@ -65,6 +66,7 @@ def serialize_event(e: Event) -> dict:
     return {
         "id": str(e.id),
         "owner_id": str(e.owner_id),
+        "owner_display_name": e.owner.display_name,
         "title": e.title,
         "description": e.description,
         "start_time": e.start_time.isoformat() if e.start_time else None,
@@ -137,7 +139,10 @@ def _coerce_dt(value, field: str) -> datetime:
 async def initial_sync(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """全量同步：返回当前用户可见的所有事件与当前版本号。"""
     results = await db.execute(
-        select(Event).where(Event.deleted == False, visible_to(user.id)).order_by(Event.start_time)
+        select(Event)
+        .options(selectinload(Event.owner))
+        .where(Event.deleted == False, visible_to(user.id))
+        .order_by(Event.start_time)
     )
     events = results.scalars().all()
 
@@ -169,7 +174,7 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
         validate_time_range(start, end)
         event = Event(
             id=event_id or uuid_lib.uuid4(),
-            owner_id=user.id,
+            owner=user,
             title=title,
             description=data.get("description"),
             start_time=start,
@@ -189,7 +194,9 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
     if op == "update":
         if event_id is None:
             raise InvalidError("update 缺少 id")
-        result = await db.execute(select(Event).where(Event.id == event_id))
+        result = await db.execute(
+            select(Event).options(selectinload(Event.owner)).where(Event.id == event_id)
+        )
         event = result.scalar_one_or_none()
         if not event or event.deleted:
             return {"id": str(event_id), "status": "not_found"}, None
@@ -218,7 +225,9 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
     if op == "delete":
         if event_id is None:
             raise InvalidError("delete 缺少 id")
-        result = await db.execute(select(Event).where(Event.id == event_id))
+        result = await db.execute(
+            select(Event).options(selectinload(Event.owner)).where(Event.id == event_id)
+        )
         event = result.scalar_one_or_none()
         if not event:
             return {"id": str(event_id), "status": "not_found"}, None
@@ -280,6 +289,7 @@ async def pull_changes(
     """增量拉取 version > since 的可见变更（含 tombstone）。"""
     results = await db.execute(
         select(Event)
+        .options(selectinload(Event.owner))
         .where(Event.version > since, visible_to(user.id))
         .order_by(Event.version)
     )

@@ -20,6 +20,7 @@ describe("eventStore 单机模式（无服务器、无账号）", async () => {
     expect(s.events).toHaveLength(1);
     expect(s.events[0].title).toBe("评审会");
     expect(s.events[0].owner_id).toBe("local");
+    expect(s.events[0].owner_display_name).toBe("本地用户");
     expect(s.events[0].version).toBe(1);
   });
 

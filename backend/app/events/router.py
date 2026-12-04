@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.auth.deps import get_current_user
 from app.authz import (
@@ -131,6 +132,7 @@ class EventUpdate(BaseModel):
 class EventOut(BaseModel):
     id: str
     owner_id: str
+    owner_display_name: str
     title: str
     description: Optional[str] = None
     start_time: datetime
@@ -159,9 +161,14 @@ def parse_path_uuid(value, field: str = "event_id") -> uuid.UUID:
 
 def to_out(event: Event, viewer_id) -> EventOut:
     """序列化 + 按查看者权限掩码（他人 busy -> Busy）。"""
-    data = {k: getattr(event, k) for k in EventOut.__fields__}
+    data = {
+        k: getattr(event, k)
+        for k in EventOut.__fields__
+        if k != "owner_display_name"
+    }
     data["id"] = str(event.id)
     data["owner_id"] = str(event.owner_id)
+    data["owner_display_name"] = event.owner.display_name
     return EventOut(**mask_event_dict(data, viewer_id))
 
 
@@ -192,7 +199,7 @@ async def create_event(
 
     event = Event(
         id=event_id,
-        owner_id=user.id,
+        owner=user,
         title=data.title,
         description=data.description,
         start_time=data.start_time,
@@ -223,7 +230,7 @@ async def list_events(
     # F-02：owner 只能是本人；可见性过滤恒定叠加，不再被 owner 参数顶掉
     owner_scope = resolve_owner_scope(owner, user.id)
 
-    query = select(Event).where(
+    query = select(Event).options(selectinload(Event.owner)).where(
         Event.start_time < end,
         Event.end_time >= start,
         Event.deleted == False,
@@ -245,7 +252,9 @@ async def get_event(
     user: User = Depends(get_current_user),
 ):
     eid = parse_path_uuid(event_id)
-    result = await db.execute(select(Event).where(Event.id == eid))
+    result = await db.execute(
+        select(Event).options(selectinload(Event.owner)).where(Event.id == eid)
+    )
     event = result.scalar_one_or_none()
     if not event or event.deleted:
         raise HTTPException(404, "Not found")
@@ -264,7 +273,9 @@ async def update_event(
     if_match: Optional[int] = Query(None, alias="If-Match"),
 ):
     eid = parse_path_uuid(event_id)
-    result = await db.execute(select(Event).where(Event.id == eid))
+    result = await db.execute(
+        select(Event).options(selectinload(Event.owner)).where(Event.id == eid)
+    )
     event = result.scalar_one_or_none()
     if not event or event.deleted:
         raise HTTPException(404, "Not found")
