@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useEventStore } from "../../stores/eventStore";
 import { EventItem as EventItemCard } from "./EventItem";
 import { QuickCreate } from "./QuickCreate";
 import { EventEditor, type EditorTarget } from "../Calendar/EventEditor";
 import { ContextMenuLayer } from "../ContextMenu";
-import { showContextMenu, eventMenuEntries, item, sep } from "../../stores/menuStore";
-import { showMainWindow } from "../../lib/tauri";
+import { showContextMenu, eventMenuEntries, item, sep, contextMenuIsOpen } from "../../stores/menuStore";
+import { showMainWindow, hideTrayPopup } from "../../lib/tauri";
 import { Calendar, Plus, Settings as SettingsIcon, X, ChevronLeft, ChevronRight } from "lucide-react";
 import { format, addDays, isSameDay, parseISO, startOfDay } from "date-fns";
 import { zhCN } from "date-fns/locale";
@@ -19,6 +19,29 @@ export function TrayPopup() {
   const [baseDate, setBaseDate] = useState(new Date());
   const [showSettings, setShowSettings] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+
+  /**
+   * 收起小窗。真机走 Tauri 的 hide；纯浏览器 dev 没有原生窗口可藏，
+   * 就沿用页脚“日历”按钮的既有回退约定退回 #/main，避免点击无反应成死按钮。
+   */
+  const hidePopup = async () => {
+    const ok = await hideTrayPopup();
+    if (!ok) window.location.hash = "#/main";
+  };
+
+  // Esc 收起小窗。必须避开浮层：设置 / 编辑器 / 快速新建各自用 useDialog 消费 Esc，
+  // 这里若不加守卫，关掉设置的同一次按键会把整个小窗一起藏掉。
+  const overlayOpenRef = useRef(false);
+  overlayOpenRef.current = showQuickCreate || showSettings || editorTarget !== null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (contextMenuIsOpen() || overlayOpenRef.current) return;
+      void hidePopup();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const openEdit = (ev: EventItem) => setEditorTarget({ mode: "edit", event: ev });
   const openMenuFor = (ev: EventItem, e: { clientX: number; clientY: number }) =>
@@ -87,6 +110,15 @@ export function TrayPopup() {
             onClick={() => setShowQuickCreate(true)}
           >
             <Plus size={16} />
+          </button>
+          <button
+            className="p-1 rounded-md pressable"
+            style={{ color: "var(--text-tertiary)" }}
+            aria-label="隐藏小窗"
+            title="隐藏小窗（点托盘图标可再次打开）"
+            onClick={() => void hidePopup()}
+          >
+            <X size={16} />
           </button>
         </div>
       </div>
