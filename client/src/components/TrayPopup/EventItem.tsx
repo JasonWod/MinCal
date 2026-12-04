@@ -38,11 +38,13 @@ export function EventItem({
 
   const isOwnPrivate = event.visibility === "private" && isOwn;
 
+  // aria-label 同时满足两点：他人 busy 事件隐去真实标题（沿用远程的脱敏要求），
+  // 但仍读出归属，让读屏用户也知道“这是谁在忙”。
   return (
     <div
       role="button"
       tabIndex={0}
-      aria-label={`事件 ${event.title}，所属 ${owner.name}`}
+      aria-label={`事件 ${isBusy ? "忙碌" : event.title}，所属 ${owner.name}`}
       className="flex items-center gap-2 px-2 py-2 rounded-lg card-hover pressable"
       style={
         {
@@ -68,15 +70,15 @@ export function EventItem({
       <div className="event-bar h-6" style={{ background: barColor }} />
 
       {/* Time */}
-      <div className="flex flex-col min-w-[50px]">
+      <div className="flex flex-col min-w-[64px]">
         <span
           className="text-xs font-medium"
           style={{ color: isBusy ? "var(--text-tertiary)" : "var(--text-primary)" }}
         >
-          {format(start, "HH:mm")}
+          {event.all_day ? "全天" : format(start, "HH:mm")}
         </span>
-        <span className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
-          {format(end, "HH:mm")}
+        <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
+          {event.all_day ? "" : format(start, "M/d") !== format(end, "M/d") ? format(end, "M/d HH:mm") : format(end, "HH:mm")}
         </span>
       </div>
 
@@ -103,6 +105,8 @@ export function EventItem({
             <Lock size={10} className="inline ml-1" style={{ color: "var(--text-tertiary)" }} />
           )}
         </span>
+        {/* 归属名字由上方“身份徽章”统一承载，这里不再重复渲染
+            event.owner_display_name，否则同一行会出现两个成员名。 */}
         {event.location && !isBusy && (
           <span className="text-xs truncate block" style={{ color: "var(--text-tertiary)" }}>
             {event.location}

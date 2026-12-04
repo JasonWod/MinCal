@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { toCalendarEvent } from "../components/Calendar";
 import {
   isOtherBusy,
   isOwnerOf,
@@ -9,6 +10,38 @@ import {
   nextHalfHour,
   truncate,
 } from "../lib/eventUtils";
+
+describe("日历事件署名", () => {
+  it("全员目录尚未同步时，他人忙碌事件退回服务端可信署名，且仍脱敏", () => {
+    // users 为空模拟“目录还没拉到”：此时应命中 owner_display_name 回退，
+    // 而不是显示成“未知同事”。
+    const ctx = {
+      users: [],
+      selfId: "user-2",
+      localUser: { id: "local", display_name: "我", color: "#FC5000" },
+    };
+
+    const event = toCalendarEvent(
+      {
+        id: "event-1",
+        owner_id: "user-1",
+        owner_display_name: "张三",
+        title: "内部评审",
+        start_time: "2026-10-26T02:00:00.000Z",
+        end_time: "2026-10-26T03:00:00.000Z",
+        visibility: "busy",
+        all_day: false,
+        created_at: "2026-10-26T01:00:00.000Z",
+        updated_at: "2026-10-26T01:00:00.000Z",
+        version: 1,
+      },
+      ctx
+    );
+
+    // 合并后的统一约定：冠名在前（与托盘一致），真实标题被脱敏成“忙碌”
+    expect(event.title).toBe("张三 · 忙碌");
+  });
+});
 
 describe("isOtherBusy —— 只有别人的 busy 事件才显示为灰色忙碌", () => {
   it("自己的 busy 事件不应被判定为 busy（回归：托盘里自己的日程被显示成 Busy）", () => {

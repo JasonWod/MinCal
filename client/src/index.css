@@ -29,6 +29,18 @@
   --sulfur: #f5f28e;        /* 标签 / 高亮 */
   --border: rgba(7, 6, 7, 0.14);
 
+  /* 语义色：Caldera 色板本身不含“错误/警告/成功”，但远程 v0.1.6 起的
+     表单校验、同步状态、删除确认都依赖这几个令牌，缺了会渲染成透明。
+     取色统一走暖调，避免重新引入旧 macOS 的冷靛蓝。 */
+  --danger: #b3261e;
+  --danger-soft: #fbe7e4;
+  --warning: #8a5a00;
+  --warning-soft: #fdf1d8;
+  --success: #1f6b3a;
+  --scrim: rgba(7, 6, 7, 0.45);
+  --scrollbar: #b3b1ab;
+  --scrollbar-hover: #8a857e;
+
   /* 扁平：卡片不投影；悬浮窗用描边环替代阴影 */
   --shadow-popup: 0 0 0 1px rgba(7, 6, 7, 0.2);
   --shadow-card: none;
@@ -65,6 +77,16 @@
   --plasma: #8a84f2;
   --sulfur: #f5f28e;
   --border: rgba(255, 255, 255, 0.14);
+
+  /* 语义色（暗档）：与亮档同一暖调体系，保证黑曜石底上可读 */
+  --danger: #ffadb0;
+  --danger-soft: #3b1211;
+  --warning: #f2d9a4;
+  --warning-soft: #3a2a08;
+  --success: #a6d9b4;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --scrollbar: #4a4642;
+  --scrollbar-hover: #6f6963;
 
   --shadow-popup: 0 0 0 1px rgba(255, 255, 255, 0.18);
   --shadow-card: none;
@@ -142,14 +164,16 @@ select[disabled] {
 
 /* Scrollbar */
 ::-webkit-scrollbar {
-  width: 4px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 2px;
+  background: var(--scrollbar);
+  border: 2px solid var(--bg-secondary);
+  border-radius: 6px;
 }
 
 /* Glass effect */
@@ -211,4 +235,26 @@ select[disabled] {
   width: 3px;
   border-radius: 2px;
   flex-shrink: 0;
+}
+
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
+
+/* Keep the actual swatch color unchanged; selection is a ring and checkmark. */
+.color-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.color-swatch[aria-pressed="true"] {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 3px;
+}
+button:focus-visible, [role="button"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }

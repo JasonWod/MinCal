@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import FullCalendarView from "@fullcalendar/react";
 import dayGrid from "@fullcalendar/daygrid";
 import timeGrid from "@fullcalendar/timegrid";
@@ -23,11 +23,12 @@ import { Plus, Settings as SettingsIcon, Users } from "lucide-react";
 /**
  * 把 store 事件转换成 FullCalendar 需要的结构。
  *
- * 归属可见性（本次修复核心）：
+ * 归属可见性（本地 identity 体系 + 远程可信署名融合）：
  *  - 颜色跟“人”走：默认用所有者身份色，事件自带 color 仅作所有者显式覆盖
  *  - 他人的事件标题冠上名字，让“这是谁的”在紧凑网格里一眼可读
  *  - 他人 busy 事件仍脱敏成“忙碌”，但**照样冠名 + 用其身份色**，
  *    否则团队里只能看到一片灰色，不知道是谁在忙
+ *  - 名字优先取全员目录；目录未就绪时退回服务端下发的 owner_display_name
  */
 export function toCalendarEvent(e: EventItem, ctx: OwnerContext) {
   const masked = isOtherBusy(e, ctx.selfId);
@@ -45,7 +46,9 @@ export function toCalendarEvent(e: EventItem, ctx: OwnerContext) {
     backgroundColor: color,
     borderColor: color,
     textColor: contrastText(color),
-    editable: !masked,
+    // 拖动改期仍未实现持久化（沿用 v0.1.6 的决定），改时间请走编辑器；
+    // 这里不能因为“是自己的事件”就打开 editable，否则拖动会静默丢失。
+    editable: false,
     ownerName: owner.name,
     ownerColor: owner.color,
     isSelf: owner.isSelf,
@@ -53,7 +56,16 @@ export function toCalendarEvent(e: EventItem, ctx: OwnerContext) {
 }
 
 export function FullCalendar() {
-  const { events, syncStatus, currentUser, selfId, users, localUser } = useEventStore();
+  const {
+    events,
+    syncStatus,
+    syncError,
+    pendingCount,
+    currentUser,
+    selfId,
+    users,
+    localUser,
+  } = useEventStore();
   const ownerCtx: OwnerContext = { users, selfId, localUser };
   const calendarRef = useRef<any>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -68,7 +80,7 @@ export function FullCalendar() {
   const findByFcId = (id: string): EventItem | undefined =>
     eventsRef.current.find((e) => e.id === id);
 
-  const openCreate = (start?: Date) => {
+  const openCreate = (start?: Date, allDay = false) => {
     const s = start ?? nextHalfHour();
     const end = new Date(s.getTime() + 30 * 60 * 1000);
     setEditorTarget({
@@ -77,48 +89,34 @@ export function FullCalendar() {
         start_time: s.toISOString(),
         end_time: end.toISOString(),
         visibility: "busy",
+        all_day: allDay,
       },
     });
   };
 
   const openEdit = (ev: EventItem) => setEditorTarget({ mode: "edit", event: ev });
-  const deleteEvent = (ev: EventItem) => useEventStore.getState().localDelete(ev.id);
+  const deleteEvent = (ev: EventItem) => openEdit(ev);
 
-  /** 取 FullCalendar 实例（React ref → getCalendar()） */
+  /** 取 FullCalendar 实例（React ref → getApi()） */
   const fc = (): any => {
     const host: any = calendarRef.current;
     if (!host) return null;
-    return typeof host.getCalendar === "function" ? host.getCalendar() : host;
+    return typeof host.getApi === "function" ? host.getApi() : host;
   };
 
-  // 同步事件到日历。注意：不再按“当前月”预过滤 —— FullCalendar 会按当前视图
-  // 区间自行渲染，预过滤会导致切到上一月 / 周视图时看不到事件。
-  useEffect(() => {
-    const cal = fc();
-    if (!cal || typeof cal.removeAllEvents !== "function") return;
-    cal.removeAllEvents();
-    events.forEach((e) => cal.addEvent(toCalendarEvent(e, ownerCtx), false));
-    // users / localUser 必须进依赖：同事名单或自己的身份色变化后要重新上色
-  }, [events, selfId, users, localUser]);
+  // 事件不再用 useEffect 命令式 removeAllEvents/addEvent：
+  // 改为下方 <FullCalendarView events={...} /> 声明式绑定（远程 v0.1.7 架构），
+  // React 重渲染即自动同步，避免手动增删与视图区间不同步的问题。
+
 
   return (
     <div className="w-screen h-screen flex flex-col" style={{ background: "var(--bg-primary)" }}>
       {/* Top Bar */}
       <div
-        className="flex items-center justify-between px-4 h-12 border-b"
+        className="flex items-center justify-between px-4 h-11 shrink-0 border-b"
         style={{ background: "var(--bg-secondary)", borderColor: "var(--border)" }}
       >
-        <div className="flex items-center gap-2">
-          <div
-            className="w-7 h-7 rounded-lg flex items-center justify-center"
-            style={{ background: "var(--accent)" }}
-          >
-            <CalendarLogo />
-          </div>
-          <span className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
-            MinCal
-          </span>
-        </div>
+        <span className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>日历</span>
         <div className="flex items-center gap-3">
           <div
             className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs"
@@ -134,7 +132,7 @@ export function FullCalendar() {
                     ? "#10B981"
                     : syncStatus === "syncing"
                     ? "#F59E0B"
-                    : "#EF4444",
+                    : "var(--danger)",
               }}
             />
             <span style={{ color: "var(--text-tertiary)" }}>
@@ -144,7 +142,7 @@ export function FullCalendar() {
                 ? "已同步"
                 : syncStatus === "syncing"
                 ? "同步中"
-                : "离线"}
+                : syncStatus === "error" ? "同步失败" : "离线"}
             </span>
           </div>
           <button
@@ -176,6 +174,10 @@ export function FullCalendar() {
         </div>
       </div>
 
+      {syncError && <div role="alert" className="px-3 py-2 text-xs" style={{ color: "var(--warning)", background: "var(--bg-tertiary)" }}>
+        {syncError} {pendingCount > 0 && `（${pendingCount} 项待上传）`}
+        <button className="ml-2 underline" onClick={() => void useEventStore.getState().syncNow()}>重试</button>
+      </div>}
       {/* Calendar */}
       <div className="flex-1 min-h-0 p-3">
         <div
@@ -191,6 +193,9 @@ export function FullCalendar() {
         >
           <FullCalendarView
             ref={calendarRef}
+            events={events
+              .filter((e) => !e.deleted && (e.owner_id === selfId || e.visibility !== "private"))
+              .map((e) => toCalendarEvent(e, ownerCtx))}
             plugins={[dayGrid, timeGrid, interaction]}
             initialView="timeGridWeek"
             locale={zhLocale}
@@ -200,8 +205,9 @@ export function FullCalendar() {
               center: "title",
               right: "dayGridMonth,timeGridWeek,timeGridDay",
             }}
-            slotMinTime="07:00:00"
-            slotMaxTime="22:00:00"
+            slotMinTime="00:00:00"
+            scrollTime="08:00:00"
+            slotMaxTime="24:00:00"
             nowIndicator={true}
             weekNumbers={false}
             firstDay={1}
@@ -213,7 +219,7 @@ export function FullCalendar() {
             displayEventTime={true}
             displayEventEnd={true}
             // 点击空白格 → 直接弹出“新建事件”，不再静默创建“新事件”
-            dateClick={(info: any) => openCreate(info.start)}
+            dateClick={(info: any) => openCreate(info.date, info.allDay)}
             eventClick={(info: any) => {
               const ev = findByFcId(info.event.id);
               if (ev) openEdit(ev);
@@ -271,17 +277,6 @@ export function FullCalendar() {
         ]}
       />
     </div>
-  );
-}
-
-function CalendarLogo() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2">
-      <rect x="3" y="4" width="18" height="18" rx="2" />
-      <line x1="16" y1="2" x2="16" y2="6" />
-      <line x1="8" y1="2" x2="8" y2="6" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-    </svg>
   );
 }
 

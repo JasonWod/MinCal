@@ -52,6 +52,17 @@ describe("托盘事件卡片：脱敏逻辑（回归：自己的日程被显示�
     render(<EventItem event={ev({ owner_id: "u-9", visibility: "public" })} isToday={false} />);
     expect(screen.getByText(/产品评审/)).toBeTruthy();
   });
+
+  it("显示同步事件的创建者署名", () => {
+    render(
+      <EventItem
+        event={ev({ owner_id: "u-9", visibility: "busy", owner_display_name: "张三" })}
+        isToday={false}
+      />
+    );
+    expect(screen.getByText("张三")).toBeTruthy();
+    expect(screen.getByText("忙碌")).toBeTruthy();
+  });
 });
 
 describe("托盘事件卡片：交互入口", () => {

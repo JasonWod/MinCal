@@ -10,6 +10,7 @@ export interface User {
 export interface EventItem {
   id: string;
   owner_id: string;
+  owner_display_name?: string;
   title: string;
   description?: string;
   start_time: string;

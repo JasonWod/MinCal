@@ -149,7 +149,10 @@ export interface OwnerContext {
  *  - 目录查不到（新同事尚未同步）→ “未知同事” + 中性色，仍不丢失归属
  *  - 事件自带 color 视为所有者的显式覆盖，优先于其默认身份色
  */
-export function resolveOwner(event: Pick<EventItem, "owner_id">, ctx: OwnerContext): OwnerInfo {
+export function resolveOwner(
+  event: Pick<EventItem, "owner_id" | "owner_display_name">,
+  ctx: OwnerContext
+): OwnerInfo {
   const ownerId = event.owner_id || "";
   const isSelf = !ownerId || ownerId === "unknown" || ownerId === ctx.selfId;
 
@@ -167,13 +170,15 @@ export function resolveOwner(event: Pick<EventItem, "owner_id">, ctx: OwnerConte
 
   const found = ctx.users.find((u) => String(u.id) === String(ownerId));
   if (!found) {
+    // 全员目录还没拉到（离线、首次启动、同事刚加入尚未同步）时，
+    // 退回服务端随事件下发的可信署名，避免满屏“未知同事”。
     return {
       id: ownerId,
-      name: "未知同事",
+      name: event.owner_display_name || "未知同事",
       color: UNKNOWN_COLOR,
       fg: contrastText(UNKNOWN_COLOR),
       isSelf: false,
-      known: false,
+      known: !!(event.owner_display_name && event.owner_display_name.trim()),
     };
   }
   const hex = resolveColor(found.color, UNKNOWN_COLOR);

@@ -83,6 +83,18 @@ def test_owner_can_view_own_private():
     assert can_view("private", OWNER, OWNER)
 
 
+def test_masked_event_keeps_owner_signature():
+    payload = {
+        "owner_id": str(OWNER),
+        "owner_display_name": "张三",
+        "title": "私密会议",
+        "visibility": "busy",
+    }
+    masked = mask_event_dict(payload, OTHER)
+    assert masked["title"] == "Busy"
+    assert masked["owner_display_name"] == "张三"
+
+
 def test_anonymous_cannot_view_anything():
     for vis in ("public", "busy", "private"):
         assert not can_view(vis, OWNER, None)
