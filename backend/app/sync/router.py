@@ -110,9 +110,10 @@ async def broadcast_change(event, change_type: str, actor_id: str) -> None:
     """
     if change_type.endswith("deleted"):
         event_id = str(event.id) if hasattr(event, "id") else str(event)
-        message = _frame(change_type, {"id": event_id}, str(actor_id))
-        for uid in list(connected.keys()):
-            await _send_to_user(uid, message)
+        # 删除事件：仅广播给所有者（其他人无需知道具体哪个事件被删）
+        if payload_level(getattr(event, "visibility", None), str(getattr(event, "owner_id", "")), str(actor_id)) == "full":
+            message = _frame(change_type, {"id": event_id}, str(actor_id))
+            await _send_to_user(str(actor_id), message)
         return
 
     full = serialize_event(event)
@@ -216,7 +217,10 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
         if "visibility" in data:
             event.visibility = normalize_visibility(data["visibility"])
         if "title" in data:
-            event.title = (data.get("title") or "").strip() or event.title
+            new_title = (data.get("title") or "").strip()
+            if not new_title:
+                raise InvalidError("标题不能为空")
+            event.title = new_title
         event.start_time = new_start
         event.end_time = new_end
         event.version = await next_version()

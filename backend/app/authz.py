@@ -14,7 +14,7 @@ VISIBILITIES: tuple = ("public", "busy", "private")
 # 非所有者查看他人 busy 事件时的占位标题
 BUSY_MASK = "Busy"
 # busy 掩码时需要清空的字段
-MASKABLE_FIELDS: tuple = ("description", "location", "color")
+MASKABLE_FIELDS: tuple = ("description", "location", "color", "owner_display_name")
 
 
 class PolicyError(ValueError):
@@ -150,12 +150,12 @@ def if_match_conflicts(if_match, server_version) -> bool:
 def lww_is_stale(client_version, server_version) -> bool:
     """Last-Write-Wins 判定：客户端版本低于服务端 -> 陈旧（保留服务端）。
 
-    客户端未带版本号（None/0）时不判陈旧，兼容离线首次同步。
+    保守策略：None/0/缺失版本号一律判陈旧，防止离线旧数据覆盖服务端新数据。
     """
-    if not client_version:
-        return False
+    if client_version is None or client_version == 0:
+        return True
     try:
         client = int(client_version)
     except (TypeError, ValueError):
-        return False
+        return True
     return client < int(server_version or 0)

@@ -92,7 +92,8 @@ def test_masked_event_keeps_owner_signature():
     }
     masked = mask_event_dict(payload, OTHER)
     assert masked["title"] == "Busy"
-    assert masked["owner_display_name"] == "张三"
+    # 回归 #2：owner_display_name 也应在 MASKABLE_FIELDS 中
+    assert masked["owner_display_name"] is None
 
 
 def test_anonymous_cannot_view_anything():
@@ -217,6 +218,6 @@ def test_lww_stale_rules():
     assert lww_is_stale(3, 5) is True
     assert lww_is_stale(5, 5) is False
     assert lww_is_stale(6, 5) is False
-    # 无版本号（离线首同步）不判陈旧
-    assert lww_is_stale(None, 5) is False
-    assert lww_is_stale(0, 5) is False
+    # 回归 #3：None/0 一律判陈旧，防止离线旧数据覆盖服务端
+    assert lww_is_stale(None, 5) is True
+    assert lww_is_stale(0, 5) is True
