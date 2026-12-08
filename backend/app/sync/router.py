@@ -273,8 +273,14 @@ async def push_changes(
 
     await db.commit()
 
-    # 提交成功后再广播，避免把未落库的数据通知给其他客户端
+    # 提交成功后再广播，避免把未落库的数据通知给其他客户端。
+    # commit 会过期所有属性（含 onupdate 的 updated_at），序列化前必须重新加载，
+    # 否则访问过期属性触发同步懒加载，在 asyncpg 下抛 MissingGreenlet -> 500。
     for change_type, payload in pending_broadcasts:
+        if change_type == "event_deleted":
+            await broadcast_change(payload, change_type, str(user.id))
+            continue
+        await db.refresh(payload)
         await broadcast_change(payload, change_type, str(user.id))
 
     return {"results": results}
