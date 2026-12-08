@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.auth.router import router as auth_router
 from app.events.router import router as events_router
 from app.sync.router import router as sync_router
+# 注意：users/router.py 是未挂载的死代码，暂不启用
 from app.authz import PolicyError
 from app.config import get_settings
 from app.db.init_db import init_db

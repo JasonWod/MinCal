@@ -28,7 +28,6 @@ interface EventStore {
   localUser: LocalPrefs;
   selfId: string; // currentUser?.id || localUser.id
   currentUser: User | null; // optional server identity
-  users: User[];
   syncEnabled: boolean;
   syncStatus: SyncStatus;
   pendingCount: number;
@@ -44,7 +43,6 @@ interface EventStore {
   updateEvent: (event: EventItem) => void;
   deleteEvent: (id: string) => void;
   setUser: (user: User | null) => void;
-  setUsers: (users: User[]) => void;
   setLocalPrefs: (partial: Partial<LocalPrefs>) => void;
   setSyncEnabled: (b: boolean) => void;
   setSyncStatus: (status: SyncStatus) => void;
@@ -80,7 +78,6 @@ export const useEventStore = create<EventStore>((set, get) => {
     localUser: initialPrefs,
     selfId: recomputeSelfId(null, initialPrefs),
     currentUser: null,
-    users: [],
     syncEnabled: false,
     syncStatus: "local",
     pendingCount: 0,
@@ -125,7 +122,6 @@ export const useEventStore = create<EventStore>((set, get) => {
         syncEnabled: !!user,
         version: s.currentUser?.id === user?.id ? s.version : 0,
       })),
-    setUsers: (users) => set({ users }),
     setLocalPrefs: (partial) => {
       const next = savePrefs(partial);
       set((s) => ({ localUser: next, selfId: recomputeSelfId(s.currentUser, next) }));

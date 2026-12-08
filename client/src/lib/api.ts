@@ -103,8 +103,6 @@ export const sync = {
 
 // --- Users ---
 export const users = {
-  // 注意：后端尚未提供 GET /users 与 PUT /users/me，当前仅 me 可用
-  list: () => request<User[]>("GET", "/users"),
   me: () => request<User>("GET", "/auth/me"),
-  update: (data: Record<string, string>) => request<User>("PUT", "/users/me", data),
+  // 注意：/users 和 /users/me 路由尚未挂载到 main.py
 };
