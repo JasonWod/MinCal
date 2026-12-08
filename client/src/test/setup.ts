@@ -35,7 +35,6 @@ beforeEach(() => {
   useContextMenuStore.getState().close();
   useEventStore.setState({
     events: [],
-    users: [],
     currentUser: null,
     selfId: "local",
     localUser: {
