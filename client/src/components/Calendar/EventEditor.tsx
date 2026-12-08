@@ -97,7 +97,7 @@ export function EventEditor({
     if (!isOwner || saving) return;
     const trimmed = title.trim();
     if (!trimmed) {
-      setError("标题不能为空");
+      setError("请输入事件标题");
       titleRef.current?.focus();
       return;
     }
@@ -313,17 +313,28 @@ export function EventEditor({
           <label className="text-xs mb-2 block" style={{ color: "var(--text-secondary)" }}>
             颜色
           </label>
-          <div className="flex gap-2">
-            {COLORS.map((c) => (
-              <ColorSwatch
-                key={c.key}
-                color={c.value}
-                label={`颜色 ${c.key}`}
-                selected={color === c.key}
-                disabled={!isOwner || saving}
-                onClick={() => setColor(c.key)}
-              />
-            ))}
+          <div className="flex items-center gap-3">
+            <div className="flex gap-2">
+              {COLORS.map((c) => (
+                <ColorSwatch
+                  key={c.key}
+                  color={c.value}
+                  label={`颜色 ${c.key}`}
+                  selected={color === c.key}
+                  disabled={!isOwner || saving}
+                  onClick={() => setColor(c.key)}
+                />
+              ))}
+            </div>
+            <div
+              className="flex-1 h-8 rounded-lg flex items-center justify-center text-xs font-medium"
+              style={{
+                background: COLORS.find((c) => c.key === color)?.value || COLORS[0].value,
+                color: "#fff",
+              }}
+            >
+              预览
+            </div>
           </div>
         </div>
 
@@ -346,9 +357,16 @@ export function EventEditor({
                 </button>
               ))}
             </div>
-            <p className="text-xs mt-2" style={{ color: "var(--text-secondary)" }}>
+            <div
+              className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg mt-2"
+              style={{
+                background: visibility === "private" ? "var(--bg-tertiary)" : visibility === "busy" ? "var(--warning-soft)" : "var(--accent-soft)",
+                color: visibility === "private" ? "var(--text-secondary)" : visibility === "busy" ? "var(--warning)" : "var(--accent)",
+              }}
+            >
+              <Lock size={12} />
               {visibility === "private" ? "仅自己可见" : visibility === "busy" ? "同事只看到忙碌时段，看不到标题、地点和描述" : "同事可以查看标题、地点和描述"}
-            </p>
+            </div>
           </div>
         )}
 
@@ -364,17 +382,6 @@ export function EventEditor({
         </div>
         {/* Keep primary actions visible even when expanded content needs scrolling. */}
         <div className="shrink-0 flex gap-2 px-4 py-3 border-t" style={{ borderColor: "var(--border)" }}>
-          <button
-            className="flex-1 py-2 rounded-lg text-xs font-medium pressable"
-            style={{
-              background: isOwner ? "var(--accent)" : "var(--bg-tertiary)",
-              color: isOwner ? "#fff" : "var(--text-tertiary)",
-            }}
-            disabled={!isOwner || saving}
-            onClick={handleSave}
-          >
-            {saving ? "保存中…" : isCreate ? "创建" : "保存"}
-          </button>
           {isOwner && existing && (
             <button
               className="py-2 px-3 rounded-lg text-xs pressable"
@@ -388,12 +395,24 @@ export function EventEditor({
               {confirmDelete ? "确认删除" : "删除"} <Trash2 size={12} className="inline" />
             </button>
           )}
+          <div className="flex-1" />
           <button
             className="py-2 px-3 rounded-lg text-xs pressable"
             style={{ border: "1px solid var(--border)", color: "var(--text-secondary)" }}
             onClick={requestClose}
           >
             取消
+          </button>
+          <button
+            className="flex-1 py-2 rounded-lg text-xs font-medium pressable"
+            style={{
+              background: isOwner ? "var(--accent)" : "var(--bg-tertiary)",
+              color: isOwner ? "#fff" : "var(--text-tertiary)",
+            }}
+            disabled={!isOwner || saving}
+            onClick={handleSave}
+          >
+            {saving ? "保存中…" : isCreate ? "创建" : "保存"}
           </button>
         </div>
       </div>

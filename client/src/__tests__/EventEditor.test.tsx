@@ -56,7 +56,7 @@ describe("EventEditor 新建模式（回归：点“新增”无法录入文字�
     const onClose = vi.fn();
     render(<EventEditor target={{ mode: "create" }} onClose={onClose} />);
     await user.click(screen.getByRole("button", { name: "创建" }));
-    expect(screen.getByText("标题不能为空")).toBeTruthy();
+    expect(screen.getByText("请输入事件标题")).toBeTruthy();
     expect(useEventStore.getState().events).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
   });
