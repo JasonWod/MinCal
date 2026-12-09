@@ -18,7 +18,7 @@ from app.db.session import engine
 settings = get_settings()
 logger = logging.getLogger("mincal")
 
-app = FastAPI(title="MinCal Server", version="0.2.0")
+app = FastAPI(title="MinCal Server", version="0.2.1")
 
 # --- CORS（F-13）---
 # 通配来源 + allow_credentials 既违反 CORS 规范（浏览器直接拒绝带凭证请求），
