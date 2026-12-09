@@ -11,7 +11,7 @@ import { Settings } from "../Settings";
 import { ConflictDialog } from "../ConflictDialog";
 import { ContextMenuLayer } from "../ContextMenu";
 import { showContextMenu, eventMenuEntries, item, sep } from "../../stores/menuStore";
-import { isOtherBusy, nextHalfHour } from "../../lib/eventUtils";
+import { isOtherBusy, isOwnerOf, nextHalfHour } from "../../lib/eventUtils";
 import type { EventItem } from "../../lib/types";
 import { Plus, Settings as SettingsIcon, Users } from "lucide-react";
 
@@ -39,7 +39,8 @@ export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false
     borderColor: conflicted ? "#F97316" : background,
     textColor: colorForeground(background),
     classNames: conflicted ? ["mincal-conflict"] : [],
-    editable: false,
+    // 仅创建者可拖动/改时长；他人事件（含脱敏 busy）只读。
+    editable: isOwnerOf(e, selfId),
   };
 }
 
@@ -217,6 +218,23 @@ export function FullCalendar() {
             displayEventEnd={true}
             // 点击空白格 → 直接弹出“新建事件”，不再静默创建“新事件”
             dateClick={(info: any) => openCreate(info.date, info.allDay)}
+            // 拖动改期 / 拖拽改时长 → 走 localUpdate 路径（本地生效 + 进同步队列）。
+            eventDrop={(info: any) => {
+              const ev = findByFcId(info.event.id);
+              if (!ev) return;
+              void useEventStore.getState().localUpdate(ev.id, {
+                start_time: info.event.start ? info.event.start.toISOString() : ev.start_time,
+                end_time: info.event.end ? info.event.end.toISOString() : ev.end_time,
+              }).catch(() => info.revert());
+            }}
+            eventResize={(info: any) => {
+              const ev = findByFcId(info.event.id);
+              if (!ev) return;
+              void useEventStore.getState().localUpdate(ev.id, {
+                start_time: info.event.start ? info.event.start.toISOString() : ev.start_time,
+                end_time: info.event.end ? info.event.end.toISOString() : ev.end_time,
+              }).catch(() => info.revert());
+            }}
             eventClick={(info: any) => {
               const ev = findByFcId(info.event.id);
               if (ev) openEdit(ev);

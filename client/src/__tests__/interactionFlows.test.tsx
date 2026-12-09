@@ -21,15 +21,49 @@ afterEach(() => { cleanup(); disconnectWS(); vi.unstubAllGlobals(); vi.restoreAl
 const user = { id: "u1", username: "tester", display_name: "测试用户", timezone: "UTC", color: "blue" };
 const draft = { title: "测试日程", start_time: "2027-02-12T10:00:00Z", end_time: "2027-02-12T11:00:00Z" };
 
-it("点击日历日期使用该格子的时间；已保存日程传给日历且禁用未实现的拖动", async () => {
+it("点击日历日期使用该格子的时间；自己的日程可拖动，他人日程只读", async () => {
   const input = userEvent.setup();
   await useEventStore.getState().localCreate(draft);
   render(<FullCalendar />);
   expect(calendar.props.events).toHaveLength(1);
-  expect(calendar.props.events[0].editable).toBe(false);
+  expect(calendar.props.events[0].editable).toBe(true);
   expect(calendar.props.slotMinTime).toBe("00:00:00");
   await input.click(screen.getByText("选择2月12日10点"));
   expect((screen.getByLabelText("开始时间") as HTMLInputElement).value).toBe("2027-02-12T10:00");
+});
+
+it("拖动自己的日程到新时间：本地生效并进入同步队列", async () => {
+  api.setServer("https://calendar.example.test");
+  useEventStore.getState().setUser(user);
+  vi.spyOn(api.sync, "push").mockResolvedValue({ results: [{ id: "e1", status: "updated", version: 2 }] });
+  vi.spyOn(api.sync, "pull").mockResolvedValue({ events: [], version: 1 });
+  vi.stubGlobal("WebSocket", class { readyState = 1; close() {} });
+  await useEventStore.getState().localCreate(draft);
+  const ev = useEventStore.getState().events[0];
+  render(<FullCalendar />);
+  calendar.props.eventDrop({
+    event: { id: ev.id, start: new Date("2027-03-01T09:00:00Z"), end: new Date("2027-03-01T10:00:00Z") },
+    revert: vi.fn(),
+  });
+  await vi.waitFor(() => {
+    const updated = useEventStore.getState().events.find((e) => e.id === ev.id);
+    expect(updated!.start_time).toBe("2027-03-01T09:00:00.000Z");
+    expect(updated!.end_time).toBe("2027-03-01T10:00:00.000Z");
+  });
+  // 拖拽前 localCreate 已入队一条 create，拖拽再入队一条 update。
+  expect(useEventStore.getState().pendingCount).toBe(2);
+});
+
+it("他人日程不可拖动；拖拽失败时回滚", async () => {
+  await useEventStore.getState().localCreate(draft);
+  const ev = useEventStore.getState().events[0];
+  useEventStore.setState({ selfId: "other" });
+  render(<FullCalendar />);
+  expect(calendar.props.events[0].editable).toBe(false);
+  const revert = vi.fn();
+  calendar.props.eventDrop({ event: { id: ev.id, start: new Date("2027-03-01T09:00:00Z"), end: new Date("2027-03-01T10:00:00Z") }, revert });
+  await vi.waitFor(() => expect(revert).toHaveBeenCalled());
+  expect(useEventStore.getState().events.find((e) => e.id === ev.id)!.start_time).toBe(draft.start_time);
 });
 
 it("托盘显示跨夜日程，结束恰好在今日零点的日程不占用今日", async () => {
