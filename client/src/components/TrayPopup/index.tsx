@@ -62,7 +62,11 @@ export function TrayPopup() {
           </span>
           <span data-tauri-drag-region className="text-xs" style={{ color: "var(--text-tertiary)" }}>
             {format(baseDate, "yyyy")}
-            <button className="ml-2 pressable" onClick={() => setBaseDate(new Date())}>今天</button>
+            <button
+              className="ml-2 pressable px-1.5 py-0.5 rounded text-xs font-medium"
+              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+              onClick={() => setBaseDate(new Date())}
+            >今天</button>
           </span>
         </div>
         <div className="flex items-center gap-1">

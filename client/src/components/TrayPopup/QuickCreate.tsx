@@ -64,7 +64,7 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
           autoFocus
         />
         <label className="block text-xs">日期
-          <input aria-label="日程日期" type="date" required value={day} onChange={(e) => setDay(e.target.value)} className="w-full rounded-md p-1" style={{ background: "var(--bg-secondary)", color: "var(--text-primary)" }} />
+          <input aria-label="日程日期" type="date" required value={day} onChange={(e) => setDay(e.target.value)} className="w-full px-2 py-1.5 rounded-md text-sm border outline-none" style={{ background: "var(--bg-secondary)", borderColor: "var(--border)", color: "var(--text-primary)" }} />
         </label>
         <div className="flex gap-2">
           <input
