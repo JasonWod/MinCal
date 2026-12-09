@@ -34,14 +34,20 @@ function App() {
     const saved = localStorage.getItem("mincal_server");
     if (saved) api.setServer(saved);
 
-    // Local-first boot: load IndexedDB, then sync only if a server is set.
+    // Load credentials from the secure store before anything reads the token,
+    // then boot local-first: load IndexedDB, sync only if a server is set.
     let mounted = true;
-    useEventStore
-      .getState()
-      .init()
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
+    api
+      .initCredentials()
+      .catch(() => undefined)
+      .finally(() =>
+        useEventStore
+          .getState()
+          .init()
+          .finally(() => {
+            if (mounted) setLoading(false);
+          })
+      );
     return () => {
       mounted = false;
     };

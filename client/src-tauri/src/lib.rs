@@ -181,6 +181,8 @@ mod wv2 {
     pub fn msgbox(_t: &str, _b: &str) {}
 }
 
+pub mod secure_store;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     log("=== run() starting ===");
@@ -195,8 +197,9 @@ pub fn run() {
     wv2::ensure();
 
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
-        .setup(|app: &mut App| {
+        .plugin(tauri_plugin_shell::init());
+    let builder = secure_store::register(builder);
+    let builder = builder.setup(|app: &mut App| {
             let has_icon = app.default_window_icon().is_some();
             log(&format!(
                 "setup: entering; default_window_icon present = {}",

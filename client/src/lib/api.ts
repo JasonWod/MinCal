@@ -1,4 +1,5 @@
 import type { User, EventItem, EventCreate, EventUpdate, SyncResult, PushResult } from "./types";
+import { getCredential, setCredential, clearCredentials, loadCredentials } from "./secureStore";
 
 // 服务器端口改用 28091：8091/8090 常与本机其它服务（next-server 等）冲突，
 // 且 32768-60999 是系统临时端口区会被随机占用，28091 在该区间之外。
@@ -40,17 +41,21 @@ export function getServer(): string {
 
 export function setToken(token: string) {
   accessToken = token;
-  localStorage.setItem("mincal_token", token);
+  void setCredential("mincal_token", token);
 }
 
 export function getToken(): string {
-  return localStorage.getItem("mincal_token") || accessToken;
+  return getCredential("mincal_token") || accessToken;
 }
 
 export function clearToken() {
   accessToken = "";
-  localStorage.removeItem("mincal_token");
-  localStorage.removeItem("mincal_user");
+  void clearCredentials();
+}
+
+/** 启动时加载安全存储中的凭据（含旧版 localStorage 迁移）。App 启动时调用一次。 */
+export async function initCredentials(): Promise<void> {
+  await loadCredentials();
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
