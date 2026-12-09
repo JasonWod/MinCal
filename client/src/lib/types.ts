@@ -51,9 +51,10 @@ export interface SyncResult {
 }
 
 export interface PushResult {
-  results: { id: string; status: string; version?: number }[];
+  results: { id: string; status: string; version?: number; server_version?: number }[];
 }
 
 // "local" = running standalone (no server configured) — the default.
 // "synced"/"syncing"/"offline"/"error" apply once a server is connected.
-export type SyncStatus = "local" | "synced" | "syncing" | "offline" | "error";
+// "conflict" = server rejected an update because another device changed it first.
+export type SyncStatus = "local" | "synced" | "syncing" | "offline" | "error" | "conflict";

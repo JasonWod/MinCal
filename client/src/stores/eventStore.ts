@@ -22,6 +22,11 @@ import * as api from "../lib/api";
 //    network failure degrades gracefully to "offline" without touching local
 //    data.
 
+export interface SyncConflict {
+  id: string;
+  server_version: number;
+}
+
 interface EventStore {
   // State
   events: EventItem[];
@@ -32,6 +37,7 @@ interface EventStore {
   syncStatus: SyncStatus;
   pendingCount: number;
   syncError: string | null;
+  conflicts: SyncConflict[];
   lastSyncAt: number | null;
   version: number;
   initialized: boolean;
@@ -58,6 +64,7 @@ interface EventStore {
   syncNow: () => Promise<void>;
   doPull: () => Promise<void>;
   pushLocalChange: (op: "create" | "update" | "delete", data: Record<string, unknown>) => void;
+  resolveConflict: (action: "mine" | "server") => Promise<void>;
   disconnect: () => void;
 }
 
@@ -82,6 +89,7 @@ export const useEventStore = create<EventStore>((set, get) => {
     syncStatus: "local",
     pendingCount: 0,
     syncError: null,
+    conflicts: [],
     lastSyncAt: null,
     version: 0,
     initialized: false,
@@ -234,12 +242,14 @@ export const useEventStore = create<EventStore>((set, get) => {
         const visible = Array.from(map.values()).filter(
           (e) => e.owner_id === selfId || e.visibility !== "private"
         );
+        const pending = pendingChanges();
+        const conflicts = get().conflicts;
         set({
           events: visible,
           version: result.version,
-          syncStatus: pendingChanges().length ? "error" : "synced",
-          pendingCount: pendingChanges().length,
-          syncError: pendingChanges().length ? "仍有修改待上传，请重试同步" : null,
+          syncStatus: conflicts.length ? "conflict" : pending.length ? "error" : "synced",
+          pendingCount: pending.length,
+          syncError: pending.length && !conflicts.length ? "仍有修改待上传，请重试同步" : null,
           lastSyncAt: Date.now(),
         });
         await putAllLocalEvents(visible);
@@ -264,6 +274,33 @@ export const useEventStore = create<EventStore>((set, get) => {
       }
     },
 
+    resolveConflict: async (action) => {
+      const conflict = get().conflicts[0];
+      if (!conflict) return;
+      let changes = pendingChanges();
+      if (action === "server") {
+        // 采用服务器版本：丢弃该事件的本地待上传修改，拉取最新数据。
+        changes = changes.filter((c) => c.data.id !== conflict.id);
+        savePending(changes);
+        set({
+          conflicts: get().conflicts.filter((c) => c.id !== conflict.id),
+          pendingCount: changes.length,
+          syncError: null,
+        });
+        await get().doPull();
+        return;
+      }
+      // 保留我的：先拉取最新 version 作为基准，再重推本地内容。
+      await get().doPull();
+      changes = pendingChanges();
+      for (const c of changes) {
+        if (c.data.id === conflict.id && c.op === "update") c.data.version = get().version;
+      }
+      savePending(changes);
+      set({ conflicts: get().conflicts.filter((c) => c.id !== conflict.id) });
+      await get().syncNow();
+    },
+
     disconnect: () => {
       api.clearToken();
       if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
@@ -271,7 +308,7 @@ export const useEventStore = create<EventStore>((set, get) => {
       if (ws) ws.onclose = null;
       ws?.close();
       ws = null;
-      set({ currentUser: null, syncEnabled: false, syncStatus: "local", pendingCount: 0, syncError: null });
+      set({ currentUser: null, syncEnabled: false, syncStatus: "local", pendingCount: 0, syncError: null, conflicts: [] });
       set((s) => ({ selfId: recomputeSelfId(null, s.localUser) }));
     },
   };
@@ -355,6 +392,23 @@ async function flushPending() {
       const result = response.results?.[0];
       const allowed = change.op === "create" ? ["created", "already_exists"]
         : change.op === "delete" ? ["deleted", "already_deleted", "not_found"] : ["updated"];
+      if (result?.status === "conflict") {
+        // 服务器版本更新：记录冲突，保留队列条目等待用户选择解决方式。
+        const conflict: SyncConflict = {
+          id: String(change.data.id),
+          server_version: result.server_version ?? 0,
+        };
+        const existing = useEventStore.getState().conflicts;
+        useEventStore.setState({
+          conflicts: [...existing.filter((c) => c.id !== conflict.id), conflict],
+          syncStatus: "conflict",
+          syncError: null,
+        });
+        // 停止本轮上传，但保留队列；用户解决冲突后由 resolveConflict 重推。
+        savePending(changes);
+        useEventStore.setState({ pendingCount: changes.length });
+        return;
+      }
       if (!result || !allowed.includes(result.status)) {
         throw new Error(`上传失败：${result?.status || "未知响应"}`);
       }

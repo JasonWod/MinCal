@@ -1,5 +1,5 @@
 import { colorForeground } from "../ColorSwatch";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import FullCalendarView from "@fullcalendar/react";
 import dayGrid from "@fullcalendar/daygrid";
 import timeGrid from "@fullcalendar/timegrid";
@@ -8,6 +8,7 @@ import zhLocale from "@fullcalendar/core/locales/zh-cn";
 import { useEventStore } from "../../stores/eventStore";
 import { EventEditor, type EditorTarget } from "./EventEditor";
 import { Settings } from "../Settings";
+import { ConflictDialog } from "../ConflictDialog";
 import { ContextMenuLayer } from "../ContextMenu";
 import { showContextMenu, eventMenuEntries, item, sep } from "../../stores/menuStore";
 import { isOtherBusy, nextHalfHour } from "../../lib/eventUtils";
@@ -24,7 +25,7 @@ const COLOR_MAP: Record<string, string> = {
 };
 
 /** 把 store 事件转换成 FullCalendar 需要的结构（含他人 busy 的脱敏显示） */
-export function toCalendarEvent(e: EventItem, selfId: string) {
+export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false) {
   const masked = isOtherBusy(e, selfId);
   const background = masked ? "#8E8E93" : COLOR_MAP[e.color ?? "blue"] ?? "#4F46E5";
   const title = masked ? "忙碌" : e.title;
@@ -35,22 +36,36 @@ export function toCalendarEvent(e: EventItem, selfId: string) {
     end: e.end_time,
     allDay: e.all_day,
     backgroundColor: background,
-    borderColor: background,
+    borderColor: conflicted ? "#F97316" : background,
     textColor: colorForeground(background),
+    classNames: conflicted ? ["mincal-conflict"] : [],
     editable: false,
   };
 }
 
 export function FullCalendar() {
-  const { events, syncStatus, syncError, pendingCount, currentUser, selfId } = useEventStore();
+  const { events, syncStatus, syncError, pendingCount, conflicts, currentUser, selfId } = useEventStore();
   const calendarRef = useRef<any>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showConflicts, setShowConflicts] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+
+  // "合并"操作：关闭冲突对话框后打开编辑器，用户改完按"保留我的"重推。
+  useEffect(() => {
+    const onMerge = (e: Event) => {
+      const id = (e as CustomEvent).detail as string;
+      const ev = eventsRef.current.find((x) => x.id === id);
+      if (ev) setEditorTarget({ mode: "edit", event: ev });
+    };
+    window.addEventListener("mincal:resolve-merge", onMerge);
+    return () => window.removeEventListener("mincal:resolve-merge", onMerge);
+  }, []);
 
   // 用 ref 保存最新事件，让日历回调（dateClick / eventClick）里始终读到最新数据，
   // 避免闭包里拿到旧的 events 数组导致“点了没反应 / 改不到东西”。
   const eventsRef = useRef(events);
   eventsRef.current = events;
+  const conflictIds = new Set(conflicts.map((c) => c.id));
 
   const findByFcId = (id: string): EventItem | undefined =>
     eventsRef.current.find((e) => e.id === id);
@@ -93,28 +108,37 @@ export function FullCalendar() {
             className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs"
             style={{ background: "var(--bg-tertiary)" }}
           >
-            <div
-              className="w-1.5 h-1.5 rounded-full"
-              style={{
-                background:
-                  syncStatus === "local"
-                    ? "#8E8E93"
-                    : syncStatus === "synced"
-                    ? "#10B981"
-                    : syncStatus === "syncing"
-                    ? "#F59E0B"
-                    : "var(--danger)",
-              }}
-            />
-            <span style={{ color: "var(--text-tertiary)" }}>
-              {syncStatus === "local"
-                ? "本地"
-                : syncStatus === "synced"
-                ? "已同步"
-                : syncStatus === "syncing"
-                ? "同步中"
-                : syncStatus === "error" ? "同步失败" : "离线"}
-            </span>
+            <button
+              className="flex items-center gap-1.5 pressable"
+              aria-label={syncStatus === "conflict" ? "查看同步冲突" : "同步状态"}
+              onClick={() => syncStatus === "conflict" && setShowConflicts(true)}
+            >
+              <div
+                className="w-1.5 h-1.5 rounded-full"
+                style={{
+                  background:
+                    syncStatus === "local"
+                      ? "#8E8E93"
+                      : syncStatus === "synced"
+                      ? "#10B981"
+                      : syncStatus === "syncing"
+                      ? "#F59E0B"
+                      : syncStatus === "conflict"
+                      ? "#F97316"
+                      : "var(--danger)",
+                }}
+              />
+              <span style={{ color: "var(--text-tertiary)" }}>
+                {syncStatus === "local"
+                  ? "本地"
+                  : syncStatus === "synced"
+                  ? "已同步"
+                  : syncStatus === "syncing"
+                  ? "同步中"
+                  : syncStatus === "conflict" ? "有冲突"
+                  : syncStatus === "error" ? "同步失败" : "离线"}
+              </span>
+            </button>
           </div>
           <button
             className="p-1.5 rounded-lg pressable"
@@ -149,6 +173,10 @@ export function FullCalendar() {
         {syncError} {pendingCount > 0 && `（${pendingCount} 项待上传）`}
         <button className="ml-2 underline" onClick={() => void useEventStore.getState().syncNow()}>重试</button>
       </div>}
+      {syncStatus === "conflict" && <div role="alert" className="px-3 py-2 text-xs flex items-center" style={{ color: "var(--warning)", background: "var(--warning-soft)" }}>
+        有 {conflicts.length} 个日程与服务器版本冲突
+        <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
+      </div>}
       {/* Calendar */}
       <div className="flex-1 min-h-0 p-3">
         <div
@@ -164,7 +192,7 @@ export function FullCalendar() {
         >
           <FullCalendarView
             ref={calendarRef}
-            events={events.filter((e) => !e.deleted && (e.owner_id === selfId || e.visibility !== "private")).map((e) => toCalendarEvent(e, selfId))}
+            events={events.filter((e) => !e.deleted && (e.owner_id === selfId || e.visibility !== "private")).map((e) => toCalendarEvent(e, selfId, conflictIds.has(e.id)))}
             plugins={[dayGrid, timeGrid, interaction]}
             initialView="timeGridWeek"
             locale={zhLocale}
@@ -221,6 +249,11 @@ export function FullCalendar() {
       {/* Settings overlay */}
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
 
+      {/* 冲突解决对话框 */}
+      {showConflicts && conflicts.length > 0 && (
+        <ConflictDialog onClose={() => setShowConflicts(false)} />
+      )}
+
       {/* 主窗口自定义右键菜单，屏蔽 WebView2 默认浏览器菜单 */}
       <ContextMenuLayer
         defaultEntries={() => [
@@ -233,9 +266,10 @@ export function FullCalendar() {
           sep(),
           item(
             "sync",
-            syncStatus === "local" ? "未启用同步（单机模式）" : "立即重新同步",
+            syncStatus === "local" ? "未启用同步（单机模式）" : syncStatus === "conflict" ? "查看同步冲突" : "立即重新同步",
             () => {
-              if (syncStatus !== "local") void useEventStore.getState().syncNow();
+              if (syncStatus === "conflict") setShowConflicts(true);
+              else if (syncStatus !== "local") void useEventStore.getState().syncNow();
             },
             { disabled: syncStatus === "local" }
           ),

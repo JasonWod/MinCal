@@ -71,7 +71,7 @@ function toB64(buf: ArrayBuffer): string {
 
 function fromB64(s: string): Uint8Array {
   const bin = atob(s);
-  const bytes = new Uint8Array(bin.length);
+  const bytes = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
@@ -99,7 +99,8 @@ export async function decryptField(cipher: string): Promise<string> {
   const iv = fromB64(body.slice(0, sep));
   const ct = fromB64(body.slice(sep + 1));
   try {
-    const pt = await subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+    // 显式转 ArrayBuffer：TS 严格模式下 Uint8Array<ArrayBufferLike> 不满足 BufferSource
+    const pt = await subtle.decrypt({ name: "AES-GCM", iv: iv.buffer as ArrayBuffer }, key, ct.buffer as ArrayBuffer);
     return new TextDecoder().decode(pt);
   } catch {
     return cipher; // 密钥不匹配（如指纹被重置）时保留密文，不崩溃

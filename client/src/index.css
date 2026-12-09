@@ -164,6 +164,12 @@ select[disabled] {
   opacity: 0.85;
 }
 
+/* 有同步冲突的日程：橙色虚线边框，提示用户该事件需要处理 */
+.fc-event.mincal-conflict {
+  border-style: dashed !important;
+  border-width: 2px !important;
+}
+
 /* Card hover */
 .card-hover {
   transition: box-shadow 150ms ease, background 150ms ease;

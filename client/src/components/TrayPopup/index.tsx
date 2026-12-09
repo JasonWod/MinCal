@@ -10,14 +10,16 @@ import { Calendar, Plus, Settings as SettingsIcon, X, ChevronLeft, ChevronRight 
 import { format, addDays, isSameDay, parseISO, startOfDay } from "date-fns";
 import { zhCN } from "date-fns/locale";
 import { Settings } from "../Settings";
+import { ConflictDialog } from "../ConflictDialog";
 import { overlapsRange } from "../../lib/eventUtils";
 import type { EventItem } from "../../lib/types";
 
 export function TrayPopup() {
-  const { events, syncStatus, syncError, pendingCount, currentUser } = useEventStore();
+  const { events, syncStatus, syncError, pendingCount, conflicts, currentUser } = useEventStore();
   const [showQuickCreate, setShowQuickCreate] = useState(false);
   const [baseDate, setBaseDate] = useState(new Date());
   const [showSettings, setShowSettings] = useState(false);
+  const [showConflicts, setShowConflicts] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
 
   const openEdit = (ev: EventItem) => setEditorTarget({ mode: "edit", event: ev });
@@ -98,6 +100,10 @@ export function TrayPopup() {
         {syncError} {pendingCount > 0 && `（${pendingCount} 项待上传）`}
         <button className="ml-2 underline" onClick={() => void useEventStore.getState().syncNow()}>重试</button>
       </div>}
+      {syncStatus === "conflict" && <div role="alert" className="px-3 py-2 text-xs flex items-center" style={{ color: "var(--warning)", background: "var(--warning-soft)" }}>
+        有 {conflicts.length} 个日程与服务器版本冲突
+        <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
+      </div>}
       {/* Event List */}
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-1">
         {days.map((day) => {
@@ -142,16 +148,22 @@ export function TrayPopup() {
         style={{ borderColor: "var(--border)" }}
       >
         <div className="flex items-center gap-1.5">
-          <div
-            className="w-2 h-2 rounded-full"
-            style={{
-              background: syncStatus === "local" ? "#8E8E93" : syncStatus === "synced" ? "#10B981" : syncStatus === "syncing" ? "#F59E0B" : "var(--danger)",
-            }}
-          />
-          <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-            {syncStatus === "local" ? "本地" : syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "error" ? "同步失败" : "离线"}
-            {pendingCount > 0 && ` (${pendingCount} 待同步)`}
-          </span>
+          <button
+            className="flex items-center gap-1.5 pressable"
+            aria-label={syncStatus === "conflict" ? "查看同步冲突" : "同步状态"}
+            onClick={() => syncStatus === "conflict" && setShowConflicts(true)}
+          >
+            <div
+              className="w-2 h-2 rounded-full"
+              style={{
+                background: syncStatus === "local" ? "#8E8E93" : syncStatus === "synced" ? "#10B981" : syncStatus === "syncing" ? "#F59E0B" : syncStatus === "conflict" ? "#F97316" : "var(--danger)",
+              }}
+            />
+            <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
+              {syncStatus === "local" ? "本地" : syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "conflict" ? "有冲突" : syncStatus === "error" ? "同步失败" : "离线"}
+              {pendingCount > 0 && ` (${pendingCount} 待同步)`}
+            </span>
+          </button>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -179,6 +191,11 @@ export function TrayPopup() {
 
       {/* Settings overlay */}
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
+
+      {/* 冲突解决对话框 */}
+      {showConflicts && conflicts.length > 0 && (
+        <ConflictDialog onClose={() => setShowConflicts(false)} />
+      )}
 
       {/* 事件编辑器：点击 / 右键 → 编辑，可直接修改标题与时间 */}
       {editorTarget && (

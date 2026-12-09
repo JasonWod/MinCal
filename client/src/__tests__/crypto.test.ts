@@ -15,6 +15,11 @@ function makeEvent(overrides: Partial<EventItem> = {}): EventItem {
     location: "敏感地点",
     start_time: "2026-12-09T09:00:00",
     end_time: "2026-12-09T10:00:00",
+    visibility: "private",
+    all_day: false,
+    created_at: "2026-12-09T08:00:00",
+    updated_at: "2026-12-09T08:00:00",
+    version: 1,
     ...overrides,
   };
 }

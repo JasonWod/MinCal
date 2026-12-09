@@ -1,6 +1,7 @@
 import { ColorSwatch } from "./ColorSwatch";
 import { useRef, useState } from "react";
 import { useEventStore } from "../stores/eventStore";
+import { ConflictDialog } from "./ConflictDialog";
 import { useDialog } from "../hooks/useDialog";
 import * as api from "../lib/api";
 import { Globe, Clock, Palette, X, Unplug, Cable } from "lucide-react";
@@ -12,7 +13,8 @@ const COLORS = ["#4F46E5", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#EC4899"
 //   1. Local identity — always available, saved to localStorage (no server).
 //   2. Server sync — OPTIONAL. Blank server = pure standalone mode.
 export function Settings({ onClose }: { onClose: () => void }) {
-  const { localUser, currentUser, syncEnabled, syncStatus, syncError, pendingCount, setLocalPrefs, setUser } = useEventStore();
+  const { localUser, currentUser, syncEnabled, syncStatus, syncError, pendingCount, conflicts, setLocalPrefs, setUser } = useEventStore();
+  const [showConflicts, setShowConflicts] = useState(false);
 
   // Local identity fields
   const [displayName, setDisplayName] = useState(localUser.display_name);
@@ -199,7 +201,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
               }}
             >
               {connected
-                ? `${currentUser!.display_name} · ${syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : "同步异常"} @ ${api.getServer()}`
+                ? `${currentUser!.display_name} · ${syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "conflict" ? "有冲突" : "同步异常"} @ ${api.getServer()}`
                 : syncEnabled ? "同步未连接，请检查网络或重新登录" : "单机模式 — 日程仅保存在此设备，无需联网"}
             </div>
 
@@ -235,6 +237,10 @@ export function Settings({ onClose }: { onClose: () => void }) {
               placeholder="密码"
             />
 
+            {syncStatus === "conflict" && <p role="alert" className="text-xs text-[color:var(--warning)] mb-2">
+              有 {conflicts.length} 个日程与服务器版本冲突
+              <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
+            </p>}
             {syncError && <p role="alert" className="text-xs text-[color:var(--danger)] mb-2">{syncError}（{pendingCount} 项待上传）</p>}
             {error && (
               <div className="text-xs px-2.5 py-1.5 rounded-lg mb-2" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>
@@ -244,7 +250,9 @@ export function Settings({ onClose }: { onClose: () => void }) {
 
             {connected ? (
               <div>
-              <button className="w-full py-2 text-xs pressable" disabled={syncStatus === "syncing"} onClick={() => void useEventStore.getState().syncNow()}>重试同步</button>
+              <button className="w-full py-2 text-xs pressable" disabled={syncStatus === "syncing" || syncStatus === "conflict"} onClick={() => void useEventStore.getState().syncNow()}>
+                {syncStatus === "conflict" ? "先解决冲突再同步" : "重试同步"}
+              </button>
               <button
                 className="w-full py-2 rounded-lg text-xs pressable mb-1"
                 style={{ color: "var(--danger)", border: "1px solid var(--border)" }}
@@ -279,6 +287,9 @@ export function Settings({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
+      {showConflicts && conflicts.length > 0 && (
+        <ConflictDialog onClose={() => setShowConflicts(false)} />
+      )}
     </div>
   );
 }

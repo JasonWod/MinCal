@@ -17,7 +17,7 @@ vi.mock("@fullcalendar/react", async () => {
     return <button onClick={() => props.dateClick({ date: new Date(2027, 1, 12, 10), allDay: false })}>选择2月12日10点</button>;
   }) };
 });
-afterEach(() => { cleanup(); disconnectWS(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); disconnectWS(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
 const user = { id: "u1", username: "tester", display_name: "测试用户", timezone: "UTC", color: "blue" };
 const draft = { title: "测试日程", start_time: "2027-02-12T10:00:00Z", end_time: "2027-02-12T11:00:00Z" };
 
@@ -65,10 +65,10 @@ it("本地落盘失败不把日程加入内存或发起同步", async () => {
 });
 
 describe("同步失败与重试", () => {
-  it.each(["conflict", "forbidden"])("%s 不显示已同步，队列持久保留；重试成功才移除", async (status) => {
+  it("forbidden 不显示已同步，队列持久保留；重试成功才移除", async () => {
     api.setServer("https://calendar.example.test");
     useEventStore.getState().setUser(user);
-    vi.spyOn(api.sync, "push").mockResolvedValueOnce({ results: [{ id: "e1", status }] })
+    vi.spyOn(api.sync, "push").mockResolvedValueOnce({ results: [{ id: "e1", status: "forbidden" }] })
       .mockResolvedValueOnce({ results: [{ id: "e1", status: "created", version: 5 }] });
     vi.spyOn(api.sync, "pull").mockResolvedValue({ events: [], version: 5 });
     vi.stubGlobal("WebSocket", class { readyState = 1; close() {} });
@@ -82,6 +82,49 @@ describe("同步失败与重试", () => {
     expect(useEventStore.getState().pendingCount).toBe(0);
     expect(JSON.parse(localStorage.getItem(key)!)).toHaveLength(0);
     expect(useEventStore.getState().syncStatus).toBe("synced");
+  });
+
+  it("conflict 进入冲突态，队列保留；保留我的后按服务器最新版本重推", async () => {
+    api.setServer("https://calendar.example.test");
+    useEventStore.getState().setUser(user);
+    const push = vi.spyOn(api.sync, "push")
+      .mockResolvedValueOnce({ results: [{ id: "e1", status: "created", version: 5 }] })
+      .mockResolvedValueOnce({ results: [{ id: "e1", status: "conflict", server_version: 7 }] })
+      .mockResolvedValue({ results: [{ id: "e1", status: "updated", version: 8 }] });
+    vi.spyOn(api.sync, "pull").mockResolvedValue({ events: [], version: 7 });
+    vi.stubGlobal("WebSocket", class { readyState = 1; close() {} });
+    await useEventStore.getState().localCreate(draft);
+    await useEventStore.getState().syncNow();
+    await useEventStore.getState().localUpdate(useEventStore.getState().events[0].id, { title: "改个标题" });
+    await useEventStore.getState().syncNow();
+    expect(useEventStore.getState().syncStatus).toBe("conflict");
+    expect(useEventStore.getState().conflicts).toEqual([{ id: useEventStore.getState().events[0].id, server_version: 7 }]);
+    expect(useEventStore.getState().pendingCount).toBe(1);
+    const key = "mincal_pending:https://calendar.example.test:u1";
+    expect(JSON.parse(localStorage.getItem(key)!)).toHaveLength(1);
+    await useEventStore.getState().resolveConflict("mine");
+    expect(useEventStore.getState().pendingCount).toBe(0);
+    expect(useEventStore.getState().conflicts).toHaveLength(0);
+    expect(useEventStore.getState().syncStatus).toBe("synced");
+    // 重推时携带的是服务器最新版本号
+    const lastPush = push.mock.calls[push.mock.calls.length - 1][0];
+    expect(lastPush[0].data.version).toBe(7);
+  });
+
+  it("采用服务器版本：丢弃本地队列条目并拉取服务器数据", async () => {
+    api.setServer("https://calendar.example.test");
+    useEventStore.getState().setUser(user);
+    vi.spyOn(api.sync, "push").mockResolvedValue({ results: [{ id: "e1", status: "conflict", server_version: 7 }] });
+    vi.spyOn(api.sync, "pull").mockResolvedValue({ events: [], version: 7 });
+    vi.stubGlobal("WebSocket", class { readyState = 1; close() {} });
+    await useEventStore.getState().localCreate(draft);
+    await useEventStore.getState().syncNow();
+    expect(useEventStore.getState().syncStatus).toBe("conflict");
+    await useEventStore.getState().resolveConflict("server");
+    expect(useEventStore.getState().pendingCount).toBe(0);
+    expect(useEventStore.getState().conflicts).toHaveLength(0);
+    expect(useEventStore.getState().syncStatus).toBe("synced");
+    expect(JSON.parse(localStorage.getItem("mincal_pending:https://calendar.example.test:u1")!)).toHaveLength(0);
   });
 
   it("HTTP 401 保留待上传记录，不显示已同步", async () => {
