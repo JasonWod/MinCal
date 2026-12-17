@@ -15,7 +15,12 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    # bcrypt 摘要自带盐；salt 列仅记录盐前缀，供展示/审计（US-004）
+    salt: Mapped[str | None] = mapped_column(String(64))
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # token_version 用于改密后旧令牌失效；校验逻辑在后续故事实现
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     email: Mapped[str | None] = mapped_column(String(256))
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
     color: Mapped[str] = mapped_column(String(7), default="#4F46E5")

@@ -1,18 +1,74 @@
 """
-Init DB - create tables and sequences.
+Init DB - create tables, migrate columns, and bootstrap default admin.
+
+项目未用 Alembic：新列通过幂等的 ALTER TABLE ... ADD COLUMN IF NOT EXISTS 补齐，
+说明见 progress.txt（US-004）。
 """
-from sqlalchemy import text
-from app.db.session import engine
-from app.db.models import Base
+import logging
+import secrets
+
+from sqlalchemy import func, select, text
+
+from app.auth.tokens import extract_salt, hash_password
+from app.db.session import AsyncSessionLocal, engine
+from app.db.models import Base, User
+
+logger = logging.getLogger("mincal.db")
+
+# US-004：users 表补列（幂等，可重复执行）
+_USER_MIGRATIONS = (
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS salt VARCHAR(64)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+    # username 数据库级唯一约束的兜底（create_all 建的新表已含 UNIQUE）
+    "CREATE UNIQUE INDEX IF NOT EXISTS users_username_unq ON users (username)",
+)
+
+
+def generate_default_password() -> str:
+    """生成满足 A04 密码策略（≥12 位、含大小写字母与数字）的初始密码。"""
+    return "Min1cal-" + secrets.token_hex(6)
+
+
+async def ensure_default_admin(db) -> User | None:
+    """首次启动若无用户，自动创建 admin（演示账号迁移路径）。
+
+    初始密码由密码策略生成，仅在启动日志中提示一次，登录后应立即修改。
+    db 参数显式传入，便于测试注入替身 session。
+    """
+    count = (await db.execute(select(func.count()).select_from(User))).scalar()
+    if count:
+        return None
+    password = generate_default_password()
+    hashed = hash_password(password)
+    user = User(
+        username="admin",
+        password_hash=hashed,
+        salt=extract_salt(hashed),
+        display_name="管理员",
+        is_active=True,
+        token_version=1,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    logger.warning(
+        "已创建默认管理员 admin，初始密码：%s —— 请登录后立即修改！", password
+    )
+    return user
 
 
 async def init_db():
-    """Create tables if not exist."""
+    """Create tables if not exist, then apply column migrations and seed admin."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        for stmt in _USER_MIGRATIONS:
+            await conn.execute(text(stmt))
         await conn.execute(text(
             "CREATE SEQUENCE IF NOT EXISTS event_version_seq START 1 INCREMENT 1 NO MAXVALUE"
         ))
+    async with AsyncSessionLocal() as session:
+        await ensure_default_admin(session)
 
 
 async def next_version() -> int:

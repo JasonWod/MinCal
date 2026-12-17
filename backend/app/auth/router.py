@@ -11,13 +11,15 @@ import uuid as uuid_lib
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
-from app.auth.jwt import (
+from app.auth.tokens import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    extract_salt,
     hash_password,
     verify_password,
 )
@@ -37,17 +39,24 @@ INVALID_CREDENTIALS_MESSAGE = "用户名或密码错误"
 async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
     existing = await db.execute(select(User).where(User.username == data.username))
     if existing.scalar_one_or_none():
-        raise HTTPException(400, "Username already exists")
+        raise HTTPException(409, "用户名已存在")
 
+    password_hash = hash_password(data.password)
     user = User(
         username=data.username,
-        password_hash=hash_password(data.password),
+        password_hash=password_hash,
+        salt=extract_salt(password_hash),
         display_name=data.display_name,
         email=data.email,
         timezone=data.timezone,
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # username 数据库级 UNIQUE 兜底：并发重复注册同样返回 409
+        await db.rollback()
+        raise HTTPException(409, "用户名已存在")
     await db.refresh(user)
     return UserOut(
         id=str(user.id),
@@ -81,10 +90,28 @@ async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends
         raise HTTPException(401, INVALID_CREDENTIALS_MESSAGE)
 
     login_guard.record_success(data.username)
+    # token_version 先写入 JWT 载荷；校验在后续故事实现
+    tv = getattr(user, "token_version", 1)
     return TokenPair(
-        access_token=create_access_token(user.id, user.username),
-        refresh_token=create_refresh_token(user.id),
+        access_token=create_access_token(user.id, user.username, tv),
+        refresh_token=create_refresh_token(user.id, tv),
     )
+
+
+@router.post("/logout")
+async def logout(request: Request):
+    """退出登录：JWT 无状态，服务端不保存会话；客户端丢弃令牌即可。
+
+    此处仅校验令牌格式合法，防止前端拿着畸形令牌误报成功。
+    token_version 自增（旧令牌作废）将在后续故事随校验逻辑一并实现。
+    """
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("bearer "):
+        raise HTTPException(401, "未登录")
+    payload = decode_token(auth[7:].strip())
+    if not payload or payload.get("type") != "access":
+        raise HTTPException(401, "无效令牌")
+    return {"detail": "已登出"}
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -103,9 +130,10 @@ async def refresh(data: RefreshRequest, db: AsyncSession = Depends(get_db)):
     if not user:
         raise HTTPException(401, "User not found")
 
+    tv = getattr(user, "token_version", 1)
     return TokenPair(
-        access_token=create_access_token(user.id, user.username),
-        refresh_token=create_refresh_token(user.id),
+        access_token=create_access_token(user.id, user.username, tv),
+        refresh_token=create_refresh_token(user.id, tv),
     )
 
 
