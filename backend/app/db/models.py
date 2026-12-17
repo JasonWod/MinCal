@@ -74,6 +74,42 @@ class EventAttendee(Base):
     user = relationship("User")
 
 
+class RefreshToken(Base):
+    """刷新令牌（US-008）。
+
+    只存 HMAC-SHA256 摘要，绝不存明文。family_id 标识一次登录会话：
+    每次刷新在同一 family 内轮换；检测到已吊销令牌被重用时整族吊销。
+    """
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    family_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthAuditLog(Base):
+    """认证审计日志（US-008）。
+
+    event_type 取值：login_success / login_failure / logout / password_change / token_revoke。
+    detail 中绝不记录密码或令牌明文（A05）。
+    """
+
+    __tablename__ = "auth_audit_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
 class SyncCursor(Base):
     __tablename__ = "sync_cursors"
 

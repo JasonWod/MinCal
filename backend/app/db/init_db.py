@@ -24,6 +24,31 @@ _USER_MIGRATIONS = (
     "CREATE UNIQUE INDEX IF NOT EXISTS users_username_unq ON users (username)",
 )
 
+# US-008：refresh_tokens / auth_audit_logs 建表与唯一约束（幂等，可重复执行）
+_AUTH_MIGRATIONS = (
+    """CREATE TABLE IF NOT EXISTS refresh_tokens (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash VARCHAR(64) NOT NULL,
+        family_id UUID NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TIMESTAMPTZ
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS refresh_tokens_token_hash_unq ON refresh_tokens (token_hash)",
+    "CREATE INDEX IF NOT EXISTS refresh_tokens_family_idx ON refresh_tokens (family_id)",
+    "CREATE INDEX IF NOT EXISTS refresh_tokens_user_idx ON refresh_tokens (user_id)",
+    """CREATE TABLE IF NOT EXISTS auth_audit_logs (
+        id UUID PRIMARY KEY,
+        "timestamp" TIMESTAMPTZ NOT NULL DEFAULT now(),
+        event_type VARCHAR(32) NOT NULL,
+        username VARCHAR(64) NOT NULL,
+        ip VARCHAR(64) NOT NULL,
+        detail TEXT
+    )""",
+    'CREATE INDEX IF NOT EXISTS auth_audit_logs_timestamp_idx ON auth_audit_logs ("timestamp")',
+    "CREATE INDEX IF NOT EXISTS auth_audit_logs_username_idx ON auth_audit_logs (username)",
+)
+
 
 def generate_default_password() -> str:
     """生成满足 A04 密码策略（≥12 位、含大小写字母与数字）的初始密码。"""
@@ -62,7 +87,7 @@ async def init_db():
     """Create tables if not exist, then apply column migrations and seed admin."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        for stmt in _USER_MIGRATIONS:
+        for stmt in _USER_MIGRATIONS + _AUTH_MIGRATIONS:
             await conn.execute(text(stmt))
         await conn.execute(text(
             "CREATE SEQUENCE IF NOT EXISTS event_version_seq START 1 INCREMENT 1 NO MAXVALUE"

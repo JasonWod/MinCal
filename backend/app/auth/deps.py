@@ -43,6 +43,10 @@ async def resolve_access_user(raw_token: str, db: AsyncSession) -> User:
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(401, "User not found")
+    # US-008/A02：载荷 token_version 与库中当前值不一致（改密/logout-all 后）立即失效
+    current_version = getattr(user, "token_version", None) or 1
+    if str(payload.get("token_version")) != str(current_version):
+        raise HTTPException(401, "令牌已失效，请重新登录")
     return user
 
 

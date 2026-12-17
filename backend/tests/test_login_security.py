@@ -49,7 +49,14 @@ class FakeSession:
         user = next(iter(self._users.values()), None) if len(self._users) == 1 else None
         return _FakeResult(user)
 
+    def add(self, obj):
+        # US-008：登录失败也会写入审计日志（AuthAuditLog）
+        return None
+
     async def commit(self):
+        return None
+
+    async def rollback(self):
         return None
 
 
