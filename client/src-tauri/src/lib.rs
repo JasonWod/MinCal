@@ -185,6 +185,7 @@ mod wv2 {
     pub fn msgbox(_t: &str, _b: &str) {}
 }
 
+pub mod app_config;
 pub mod secure_store;
 pub mod window_state;
 
@@ -236,6 +237,7 @@ pub fn run() {
             }
         }));
     let builder = secure_store::register(builder);
+    let builder = app_config::register(builder);
     let builder = builder
         .setup(|app: &mut App| {
             let has_icon = app.default_window_icon().is_some();
@@ -245,6 +247,17 @@ pub fn run() {
             ));
             if !has_icon {
                 log("setup: WARNING no default window icon; tray may lack icon");
+            }
+
+            // --- 读取应用配置（US-011）---
+            // 损坏文件会被 load_config 回退默认值并备份为 config.json.bak.<ts>。
+            // 窗口位置仍由 window_state.rs 独立管理，这里只读 AppConfig 快照。
+            if let Some(path) = app_config::config_path() {
+                let cfg = app_config::load_config(&path);
+                log(&format!(
+                    "config: device_label={} theme={}",
+                    cfg.device_label, cfg.theme
+                ));
             }
 
             // --- Tray menu ---
