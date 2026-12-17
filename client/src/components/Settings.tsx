@@ -4,7 +4,8 @@ import { useEventStore } from "../stores/eventStore";
 import { ConflictDialog } from "./ConflictDialog";
 import { useDialog } from "../hooks/useDialog";
 import * as api from "../lib/api";
-import { Globe, Clock, Palette, X, Unplug, Cable } from "lucide-react";
+import { getDeviceLabel, setDeviceLabel, getTheme, setTheme, getWorkspaceId, type ThemeChoice } from "../lib/workspace";
+import { Globe, Clock, Palette, X, Unplug, Cable, MonitorSmartphone } from "lucide-react";
 
 const COLORS = ["#4F46E5", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#EC4899"];
 
@@ -25,7 +26,10 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [server, setServer] = useState(api.getServer());
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [section, setSection] = useState<"profile" | "sync">("profile");
+  const [section, setSection] = useState<"profile" | "sync" | "workspace">("profile");
+  // US-007：工作区身份（本机偏好，不进同步队列）
+  const [deviceName, setDeviceName] = useState(getDeviceLabel());
+  const [theme, setThemeChoice] = useState<ThemeChoice>(getTheme());
   const [isRegister, setIsRegister] = useState(true);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -137,6 +141,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <div className="shrink-0 px-4 pb-3 flex gap-2" role="group" aria-label="设置分类">
           <button className="flex-1 rounded-lg py-2 text-xs" aria-pressed={section === "profile"} style={{ background: section === "profile" ? "var(--accent-soft)" : "var(--bg-tertiary)" }} onClick={() => setSection("profile")}>个人信息</button>
           <button className="flex-1 rounded-lg py-2 text-xs" aria-pressed={section === "sync"} style={{ background: section === "sync" ? "var(--accent-soft)" : "var(--bg-tertiary)" }} onClick={() => setSection("sync")}>同步设置</button>
+          <button className="flex-1 rounded-lg py-2 text-xs" aria-pressed={section === "workspace"} style={{ background: section === "workspace" ? "var(--accent-soft)" : "var(--bg-tertiary)" }} onClick={() => setSection("workspace")}>工作区</button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
           {/* 1. Local identity */}
@@ -284,6 +289,59 @@ export function Settings({ onClose }: { onClose: () => void }) {
                 </button>
               </>
             )}
+          </div>
+
+          {/* 3. Workspace identity (US-007) — 本机偏好，不进同步队列 */}
+          <div hidden={section !== "workspace"}>
+            <div className="flex items-center gap-1.5 mb-1">
+              <MonitorSmartphone size={12} style={{ color: "var(--text-secondary)" }} />
+              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                工作区与设备
+              </span>
+            </div>
+
+            <label className="text-xs text-text-2 mb-1 block">主题</label>
+            <div className="flex gap-2 mb-3" role="group" aria-label="主题选择">
+              {([["default", "默认"], ["light", "浅色"], ["dark", "深色"]] as [ThemeChoice, string][]).map(([value, label]) => (
+                <button
+                  key={value}
+                  className="flex-1 rounded-lg py-1.5 text-xs"
+                  aria-pressed={theme === value}
+                  style={{ background: theme === value ? "var(--accent-soft)" : "var(--bg-tertiary)", color: theme === value ? "var(--accent)" : "var(--text-primary)" }}
+                  onClick={() => { setThemeChoice(value); setTheme(value); }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <label className="text-xs text-text-2 mb-1 block">设备名称</label>
+            <div className="flex gap-2 mb-2">
+              <input
+                type="text"
+                aria-label="设备名称"
+                value={deviceName}
+                onChange={(e) => setDeviceName(e.target.value)}
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs border outline-none"
+                style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
+              />
+              <button
+                className="shrink-0 px-3 py-2 rounded-lg text-xs font-medium pressable"
+                style={{ background: "var(--accent)", color: "white" }}
+                onClick={() => { setDeviceName(setDeviceLabel(deviceName)); setMessage("设备名称已保存"); }}
+              >
+                保存
+              </button>
+            </div>
+            {message && <p role="status" className="text-xs mb-2">{message}</p>}
+            <p className="text-xs mb-3 break-all" style={{ color: "var(--text-tertiary)" }}>
+              工作区 ID：{getWorkspaceId()}
+            </p>
+
+            {/* 同步状态占位区：数据来自 eventStore，后续 mission 接真实状态 */}
+            <div className="text-xs px-2.5 py-2 rounded-lg" style={{ background: "var(--bg-tertiary)", color: "var(--text-secondary)" }}>
+              同步状态：{currentUser ? (syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "conflict" ? "有冲突" : "未连接") : "单机模式"} · 待上传 {pendingCount} 项
+            </div>
           </div>
         </div>
       </div>

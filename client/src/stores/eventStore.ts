@@ -10,6 +10,7 @@ import {
   deleteLocalEvent,
 } from "../lib/localStore";
 import * as api from "../lib/api";
+import { syncIdentityQuery } from "../lib/workspace";
 
 // Local-first event store.
 //
@@ -321,7 +322,8 @@ export const useEventStore = create<EventStore>((set, get) => {
 function connectWS() {
   const token = api.getToken();
   if (!token || !useEventStore.getState().syncEnabled) return;
-  const url = api.getServer().replace(/^http/, "ws") + `/sync/ws?token=${token}`;
+  // US-007：连接请求附带工作区身份（workspaceId + deviceLabel）。
+  const url = api.getServer().replace(/^http/, "ws") + `/sync/ws?token=${token}&${syncIdentityQuery()}`;
 
   try {
     ws = new WebSocket(url);

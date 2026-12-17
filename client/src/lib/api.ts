@@ -1,5 +1,6 @@
 import type { User, EventItem, EventCreate, EventUpdate, SyncResult, PushResult } from "./types";
 import { getCredential, setCredential, clearCredentials, loadCredentials } from "./secureStore";
+import { getWorkspaceId, getDeviceLabel } from "./workspace";
 
 // 服务器端口改用 28091：8091/8090 常与本机其它服务（next-server 等）冲突，
 // 且 32768-60999 是系统临时端口区会被随机占用，28091 在该区间之外。
@@ -62,6 +63,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  // US-007：工作区身份随每个请求携带（纯本机偏好，后端可选用）。
+  headers["X-Workspace-Id"] = getWorkspaceId();
+  headers["X-Device-Label"] = encodeURIComponent(getDeviceLabel());
 
   const res = await fetch(`${baseUrl}${path}`, {
     method,
