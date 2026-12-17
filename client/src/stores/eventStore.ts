@@ -13,6 +13,12 @@ import * as api from "../lib/api";
 import { syncExecutor } from "../sync/syncExecutor";
 import * as outbox from "../sync/outbox";
 import { syncIdentityQuery } from "../lib/workspace";
+import {
+  backoffDelay,
+  shouldTriggerSync,
+  attachFocusSync,
+  type ConnectionState,
+} from "../sync/reconnect";
 
 // Local-first event store.
 //
@@ -38,6 +44,8 @@ interface EventStore {
   currentUser: User | null; // optional server identity
   syncEnabled: boolean;
   syncStatus: SyncStatus;
+  /** WebSocket 连接状态（US-010），供托盘显示。 */
+  connectionState: ConnectionState;
   pendingCount: number;
   syncError: string | null;
   conflicts: SyncConflict[];
@@ -57,6 +65,7 @@ interface EventStore {
   setLocalPrefs: (partial: Partial<LocalPrefs>) => void;
   setSyncEnabled: (b: boolean) => void;
   setSyncStatus: (status: SyncStatus) => void;
+  setConnectionState: (state: ConnectionState) => void;
   setVersion: (v: number) => void;
   setPendingCount: (n: number) => void;
 
@@ -77,8 +86,11 @@ interface EventStore {
 
 let ws: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
 let initStarted = false;
 let syncInFlight: Promise<void> | null = null;
+let focusSyncAttached = false;
+let lastFocusPullAt: number | null = null;
 
 function recomputeSelfId(currentUser: User | null, localUser: LocalPrefs): string {
   return currentUser?.id || localUser.id;
@@ -94,6 +106,7 @@ export const useEventStore = create<EventStore>((set, get) => {
     currentUser: null,
     syncEnabled: false,
     syncStatus: "local",
+    connectionState: "offline",
     pendingCount: 0,
     syncError: null,
     conflicts: [],
@@ -115,6 +128,8 @@ export const useEventStore = create<EventStore>((set, get) => {
       }
       // 恢复持久 outbox 状态（US-009）：重启后被丢弃的计数仍然可见。
       set({ droppedCount: outbox.getDroppedCount() });
+      // US-010：页面变可见 / 窗口重新聚焦时触发一次同步拉取（5s 去重）。
+      setupFocusSync();
       set({ initialized: true });
       // 2) If a server is already configured and we hold a token, go online.
       const token = api.getToken();
@@ -146,6 +161,7 @@ export const useEventStore = create<EventStore>((set, get) => {
     },
     setSyncEnabled: (b) => set({ syncEnabled: b, syncStatus: b ? "syncing" : "local" }),
     setSyncStatus: (status) => set({ syncStatus: status }),
+    setConnectionState: (state) => set({ connectionState: state }),
     setVersion: (v) => set({ version: v }),
     setPendingCount: (n) => set({ pendingCount: n }),
 
@@ -366,10 +382,11 @@ export const useEventStore = create<EventStore>((set, get) => {
       api.clearToken();
       if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
       wsReconnectTimer = null;
+      reconnectAttempt = 0;
       if (ws) ws.onclose = null;
       ws?.close();
       ws = null;
-      set({ currentUser: null, syncEnabled: false, syncStatus: "local", pendingCount: 0, syncError: null, conflicts: [] });
+      set({ currentUser: null, syncEnabled: false, syncStatus: "local", connectionState: "offline", pendingCount: 0, syncError: null, conflicts: [] });
       set((s) => ({ selfId: recomputeSelfId(null, s.localUser) }));
     },
   };
@@ -377,6 +394,22 @@ export const useEventStore = create<EventStore>((set, get) => {
 
 // Internal helper not part of the public action surface above.
 // (init() sets the `initialized` flag directly via set(); nothing to attach.)
+
+// US-010：焦点/可见性触发的拉取，距上次不足 5s 直接跳过；
+// 实际拉取经 syncExecutor 入队，与手动 syncNow 共用串行队列，不产生并发推送。
+export function setupFocusSync(): void {
+  lastFocusPullAt = null;
+  if (focusSyncAttached) return;
+  focusSyncAttached = true;
+  attachFocusSync(() => {
+    const now = Date.now();
+    if (!shouldTriggerSync(lastFocusPullAt, now)) return;
+    lastFocusPullAt = now;
+    const store = useEventStore.getState();
+    if (!store.syncEnabled) return;
+    syncExecutor.enqueue(() => store.syncNow()).catch(() => undefined);
+  });
+}
 
 // WebSocket connection (optional, only meaningful when syncEnabled).
 function connectWS() {
@@ -386,8 +419,14 @@ function connectWS() {
   const url = api.getServer().replace(/^http/, "ws") + `/sync/ws?token=${token}&${syncIdentityQuery()}`;
 
   try {
+    useEventStore.getState().setConnectionState("connecting");
     ws = new WebSocket(url);
-    ws.onopen = () => { void useEventStore.getState().syncNow(); };
+    ws.onopen = () => {
+      // 连接成功：重置退避计数，并立即经执行器入队一次增量拉取（US-010）。
+      reconnectAttempt = 0;
+      useEventStore.getState().setConnectionState("online");
+      syncExecutor.enqueue(() => useEventStore.getState().syncNow()).catch(() => undefined);
+    };
     ws.onmessage = (msg) => {
       try {
         const data = JSON.parse(msg.data);
@@ -416,18 +455,24 @@ function connectWS() {
 
 function scheduleReconnect() {
   if (wsReconnectTimer) return;
+  // US-010：指数退避（1s 起、×2、30s 封顶、±20% 抖动）。
+  useEventStore.getState().setConnectionState("reconnecting");
+  const delay = backoffDelay(reconnectAttempt);
+  reconnectAttempt += 1;
   wsReconnectTimer = setTimeout(() => {
     wsReconnectTimer = null;
     connectWS();
-  }, 5000);
+  }, delay);
 }
 
 export function disconnectWS() {
   if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
   wsReconnectTimer = null;
+  reconnectAttempt = 0;
   if (ws) ws.onclose = null;
   ws?.close();
   ws = null;
+  useEventStore.getState().setConnectionState("offline");
 }
 
 
