@@ -170,6 +170,19 @@ select[disabled] {
   border-width: 2px !important;
 }
 
+/* US-003：他人「忙碌」事件 —— 灰色半透明 + 斜纹背景，只读不可交互 */
+.fc-event.mincal-busy {
+  opacity: 0.55;
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.35) 0,
+    rgba(255, 255, 255, 0.35) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  cursor: not-allowed;
+}
+
 /* Card hover */
 .card-hover {
   transition: box-shadow 150ms ease, background 150ms ease;

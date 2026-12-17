@@ -11,7 +11,7 @@ import { Settings } from "../Settings";
 import { ConflictDialog } from "../ConflictDialog";
 import { ContextMenuLayer } from "../ContextMenu";
 import { showContextMenu, eventMenuEntries, item, sep } from "../../stores/menuStore";
-import { isOtherBusy, isOwnerOf, nextHalfHour } from "../../lib/eventUtils";
+import { isOtherBusy, isOwnerOf, nextHalfHour, calendarDropPatch } from "../../lib/eventUtils";
 import type { EventItem } from "../../lib/types";
 import { Plus, Settings as SettingsIcon, Users } from "lucide-react";
 
@@ -38,9 +38,17 @@ export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false
     backgroundColor: background,
     borderColor: conflicted ? "#F97316" : background,
     textColor: colorForeground(background),
-    classNames: conflicted ? ["mincal-conflict"] : [],
+    classNames: [
+      ...(conflicted ? ["mincal-conflict"] : []),
+      // US-003：他人 busy 事件走斜纹/半透明的只读样式。
+      ...(masked ? ["mincal-busy"] : []),
+    ],
     // 仅创建者可拖动/改时长；他人事件（含脱敏 busy）只读。
     editable: isOwnerOf(e, selfId),
+    startEditable: isOwnerOf(e, selfId),
+    durationEditable: isOwnerOf(e, selfId),
+    // 脱敏事件用块状样式，配合斜纹背景呈现「忙碌」色块。
+    ...(masked ? { display: "block" as const } : {}),
   };
 }
 
@@ -50,6 +58,8 @@ export function FullCalendar() {
   const [showSettings, setShowSettings] = useState(false);
   const [showConflicts, setShowConflicts] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+  // US-003：点击他人「忙碌」色块时给出的轻量提示（数秒后自动消失）。
+  const [busyHint, setBusyHint] = useState(false);
 
   // "合并"操作：关闭冲突对话框后打开编辑器，用户改完按"保留我的"重推。
   useEffect(() => {
@@ -178,6 +188,12 @@ export function FullCalendar() {
         有 {conflicts.length} 个日程与服务器版本冲突
         <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
       </div>}
+      {/* US-003：点击他人「忙碌」事件时的只读提示 */}
+      {busyHint && (
+        <div role="status" className="px-3 py-2 text-xs" style={{ color: "var(--text-secondary)", background: "var(--bg-tertiary)" }}>
+          他人的日程已隐藏详情，仅显示忙碌状态
+        </div>
+      )}
       {/* Calendar */}
       <div className="flex-1 min-h-0 p-3">
         <div
@@ -219,25 +235,35 @@ export function FullCalendar() {
             // 点击空白格 → 直接弹出“新建事件”，不再静默创建“新事件”
             dateClick={(info: any) => openCreate(info.date, info.allDay)}
             // 拖动改期 / 拖拽改时长 → 走 localUpdate 路径（本地生效 + 进同步队列）。
+            // 统一经 calendarDropPatch 转换：空结束不沿用旧值、转全天按自然日、逆序区间拒绝并还原。
             eventDrop={(info: any) => {
               const ev = findByFcId(info.event.id);
               if (!ev) return;
-              void useEventStore.getState().localUpdate(ev.id, {
-                start_time: info.event.start ? info.event.start.toISOString() : ev.start_time,
-                end_time: info.event.end ? info.event.end.toISOString() : ev.end_time,
-              }).catch(() => info.revert());
+              // US-003：他人 busy 事件不可移动，直接还原。
+              if (isOtherBusy(ev, selfId)) { info.revert(); return; }
+              const patch = calendarDropPatch(info, ev);
+              if (!patch) { info.revert(); return; }
+              void useEventStore.getState().localUpdate(ev.id, patch).catch(() => info.revert());
             }}
             eventResize={(info: any) => {
               const ev = findByFcId(info.event.id);
               if (!ev) return;
-              void useEventStore.getState().localUpdate(ev.id, {
-                start_time: info.event.start ? info.event.start.toISOString() : ev.start_time,
-                end_time: info.event.end ? info.event.end.toISOString() : ev.end_time,
-              }).catch(() => info.revert());
+              // US-003：他人 busy 事件不可调整时长，直接还原。
+              if (isOtherBusy(ev, selfId)) { info.revert(); return; }
+              const patch = calendarDropPatch(info, ev);
+              if (!patch) { info.revert(); return; }
+              void useEventStore.getState().localUpdate(ev.id, patch).catch(() => info.revert());
             }}
             eventClick={(info: any) => {
               const ev = findByFcId(info.event.id);
-              if (ev) openEdit(ev);
+              if (!ev) return;
+              // US-003：他人 busy 事件不打开编辑器，只给出提示。
+              if (isOtherBusy(ev, selfId)) {
+                setBusyHint(true);
+                window.setTimeout(() => setBusyHint(false), 2500);
+                return;
+              }
+              openEdit(ev);
             }}
             // 右键日程 → 自定义菜单（编辑 / 删除），阻止浏览器默认菜单。
             // FullCalendar 6 免费版没有 eventContextMenu 选项，改为在元素挂载时
