@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useEventStore } from "../../stores/eventStore";
 import { EventItem as EventItemCard } from "./EventItem";
 import { QuickCreate } from "./QuickCreate";
@@ -11,16 +11,103 @@ import { format, addDays, isSameDay, parseISO, startOfDay } from "date-fns";
 import { zhCN } from "date-fns/locale";
 import { Settings } from "../Settings";
 import { ConflictDialog } from "../ConflictDialog";
+import { useConflicts } from "../../hooks/useConflicts";
+import { useSyncExecutorStore } from "../../sync/syncExecutor";
 import { overlapsRange } from "../../lib/eventUtils";
 import type { EventItem } from "../../lib/types";
+
+// 托盘状态行（US-013）：在线/离线、待同步数（syncExecutor.pending）、
+// 最近错误摘要（lastError 截断）与「立即同步」按钮。纯展示，状态来源：
+// navigator.onLine + eventStore.syncStatus + syncExecutor store。
+function SyncStatusRow() {
+  const syncStatus = useEventStore((s) => s.syncStatus);
+  const pending = useSyncExecutorStore((s) => s.pending);
+  const lastError = useSyncExecutorStore((s) => s.lastError);
+  const online = navigator.onLine !== false && syncStatus !== "offline";
+  const errText = lastError
+    ? lastError.length > 40
+      ? `${lastError.slice(0, 40)}…`
+      : lastError
+    : null;
+  return (
+    <div
+      className="mincal-sync-status shrink-0 flex items-center gap-2 px-4 py-1.5 border-t"
+      style={{ borderColor: "var(--border)" }}
+      role="status"
+    >
+      <span
+        className="mincal-sync-online text-xs"
+        style={{ color: online ? "#10B981" : "var(--text-tertiary)" }}
+      >
+        {online ? "在线" : "离线"}
+      </span>
+      <span className="mincal-sync-pending text-xs" style={{ color: "var(--text-tertiary)" }}>
+        待同步 {pending}
+      </span>
+      {errText && (
+        <span
+          className="mincal-sync-error text-xs truncate"
+          style={{ color: "var(--warning)" }}
+          title={lastError ?? undefined}
+        >
+          {errText}
+        </span>
+      )}
+      <button
+        className="ml-auto text-xs pressable shrink-0"
+        style={{ color: "var(--accent)" }}
+        onClick={() => void useEventStore.getState().syncNow()}
+      >
+        立即同步
+      </button>
+    </div>
+  );
+}
 
 export function TrayPopup() {
   const { events, syncStatus, syncError, pendingCount, conflicts, currentUser } = useEventStore();
   const [showQuickCreate, setShowQuickCreate] = useState(false);
   const [baseDate, setBaseDate] = useState(new Date());
+  // C04：区分"跟随今天"与手动浏览。手动翻日后不再自动校准；
+  // 点"今天"或窗口重新获得焦点/跨过午夜时回到跟随。
+  const followToday = useRef(true);
+  useEffect(() => {
+    const calibrate = () => {
+      if (!followToday.current) return;
+      const now = new Date();
+      setBaseDate((prev) => (isSameDay(prev, now) ? prev : now));
+    };
+    window.addEventListener("focus", calibrate);
+    document.addEventListener("visibilitychange", calibrate);
+    const timer = setInterval(calibrate, 60_000);
+    return () => {
+      window.removeEventListener("focus", calibrate);
+      document.removeEventListener("visibilitychange", calibrate);
+      clearInterval(timer);
+    };
+  }, []);
+  const goDay = (delta: number) => {
+    followToday.current = false;
+    setBaseDate((prev) => addDays(prev, delta));
+  };
   const [showSettings, setShowSettings] = useState(false);
   const [showConflicts, setShowConflicts] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+  // US-013：徽标读持久冲突表 mincal_conflicts；窗口获得焦点时刷新一次
+  // 事件与状态（5s 内重复聚焦去重，避免频繁触发同步）。
+  const { count: conflictCount, refresh: refreshConflicts } = useConflicts();
+  const lastFocusRefresh = useRef(0);
+  useEffect(() => {
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefresh.current < 5000) return;
+      lastFocusRefresh.current = now;
+      refreshConflicts();
+      void useEventStore.getState().syncNow();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshConflicts]);
 
   const openEdit = (ev: EventItem) => setEditorTarget({ mode: "edit", event: ev });
   const openMenuFor = (ev: EventItem, e: { clientX: number; clientY: number }) =>
@@ -39,7 +126,11 @@ export function TrayPopup() {
       .filter((e) => {
         return overlapsRange(e, startOfDay(day), startOfDay(addDays(day, 1)));
       })
-      .sort((a, b) => a.start_time.localeCompare(b.start_time));
+      // C10：按时间戳而非 ISO 字符串排序，避免 "05:00+00:00" 排在 "10:00+08:00" 前面；同刻按 ID 稳定排序。
+      .sort((a, b) => {
+        const diff = new Date(a.start_time).getTime() - new Date(b.start_time).getTime();
+        return diff !== 0 ? diff : a.id.localeCompare(b.id);
+      });
   };
 
   // Show today + next 2 days
@@ -65,16 +156,26 @@ export function TrayPopup() {
             <button
               className="ml-2 pressable px-1.5 py-0.5 rounded text-xs font-medium"
               style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-              onClick={() => setBaseDate(new Date())}
+              onClick={() => { followToday.current = true; setBaseDate(new Date()); }}
             >今天</button>
           </span>
+          {conflictCount > 0 && (
+            <button
+              className="mincal-conflict-badge pressable px-1.5 py-0.5 rounded text-xs font-medium"
+              style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
+              aria-label={`未处理冲突 ${conflictCount}`}
+              onClick={() => setShowConflicts(true)}
+            >
+              冲突 {conflictCount}
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <button
             className="p-1 rounded-md pressable"
             style={{ color: "var(--text-tertiary)" }}
             aria-label="前一天"
-            onClick={() => setBaseDate(addDays(baseDate, -1))}
+            onClick={() => goDay(-1)}
           >
             <ChevronLeft size={16} />
           </button>
@@ -82,7 +183,7 @@ export function TrayPopup() {
             className="p-1 rounded-md pressable"
             style={{ color: "var(--text-tertiary)" }}
             aria-label="后一天"
-            onClick={() => setBaseDate(addDays(baseDate, 1))}
+            onClick={() => goDay(1)}
           >
             <ChevronRight size={16} />
           </button>
@@ -146,6 +247,9 @@ export function TrayPopup() {
         })}
       </div>
 
+      {/* 状态行：在线/离线、待同步数、最近错误摘要、立即同步 */}
+      <SyncStatusRow />
+
       {/* Footer */}
       <div
         className="shrink-0 flex items-center justify-between px-4 py-2 border-t"
@@ -196,10 +300,8 @@ export function TrayPopup() {
       {/* Settings overlay */}
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
 
-      {/* 冲突解决对话框 */}
-      {showConflicts && conflicts.length > 0 && (
-        <ConflictDialog onClose={() => setShowConflicts(false)} />
-      )}
+      {/* 冲突解决对话框：数据源为持久冲突表 mincal_conflicts */}
+      {showConflicts && <ConflictDialog onClose={() => setShowConflicts(false)} />}
 
       {/* 事件编辑器：点击 / 右键 → 编辑，可直接修改标题与时间 */}
       {editorTarget && (

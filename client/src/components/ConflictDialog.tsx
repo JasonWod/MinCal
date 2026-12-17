@@ -1,44 +1,83 @@
 import { useState } from "react";
-import { useEventStore } from "../stores/eventStore";
+import { useConflicts } from "../hooks/useConflicts";
 import { useDialog } from "../hooks/useDialog";
+import { loadConflicts } from "../sync/outbox";
 import { AlertTriangle, X } from "lucide-react";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 
-// 同步冲突解决对话框。
+// 同步冲突解决对话框（US-013）。
 //
-// 当服务器返回 "conflict"（本地版本落后于服务器）时，事件停留在待上传队列里，
-// 用户在这里看到"我的版本 vs 服务器版本"的对照，并选择：
-//   保留我的 —— 用本地内容覆盖服务器（先取回最新版本号再重推）
-//   采用服务器 —— 丢弃本地未上传的修改，改用服务器版本
-//   合并 —— 打开编辑器手动修改后，按"保留我的"方式重推
+// 数据源为持久冲突表 mincal_conflicts（经 useConflicts hook）：
+// 并排展示「本地版本」与「服务器版本」的标题、开始/结束时间与全天标记，
+// 用户选择后写回并出队：
+//   保留本地 → localUpdate（本地快照覆盖，再按新版本号重传）
+//   采用远端 → localRestore（丢弃本地修改，采用服务器版本号）
+
+function fmtTime(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "—";
+  try {
+    return format(parseISO(String(value)), "M月d日 HH:mm");
+  } catch {
+    return String(value);
+  }
+}
+
+function VersionColumn({
+  title,
+  snapshot,
+  highlight,
+}: {
+  title: string;
+  snapshot: Record<string, unknown>;
+  highlight?: boolean;
+}) {
+  const allDay = snapshot.all_day === true;
+  return (
+    <div
+      className="mincal-conflict-column rounded-lg p-2.5 text-xs"
+      style={{
+        background: "var(--bg-tertiary)",
+        border: highlight ? "1px dashed var(--warning)" : "1px solid var(--border)",
+      }}
+    >
+      <div className="font-medium mb-1" style={{ color: highlight ? "var(--warning)" : "var(--text-secondary)" }}>
+        {title}
+      </div>
+      <div style={{ color: "var(--text-primary)" }}>{snapshot.title ? String(snapshot.title) : "（无标题）"}</div>
+      <div className="mt-1" style={{ color: "var(--text-tertiary)" }}>
+        {fmtTime(snapshot.start_time)} – {fmtTime(snapshot.end_time)}
+      </div>
+      {allDay && (
+        <span
+          className="mt-1 inline-block px-1.5 py-0.5 rounded"
+          style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+        >
+          全天
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function ConflictDialog({ onClose }: { onClose: () => void }) {
-  const { conflicts, events, selfId, syncStatus } = useEventStore();
+  const { conflicts, refresh, resolveLocal, resolveRemote } = useConflicts();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const conflict = conflicts[0];
-  const local = events.find((e) => e.id === conflict?.id);
   const dialogRef = useDialog(onClose);
 
+  const conflict = conflicts[0];
   if (!conflict) return null;
+  const local = (conflict.localSnapshot ?? {}) as Record<string, unknown>;
+  const server = (conflict.serverSnapshot ?? {}) as Record<string, unknown>;
 
-  const run = async (action: "mine" | "server" | "merge") => {
+  const run = async (action: "local" | "remote") => {
     setBusy(true);
     setMessage("");
     try {
-      if (action === "server") {
-        await useEventStore.getState().resolveConflict("server");
-        onClose();
-      } else if (action === "merge") {
-        // 合并 = 手动编辑后按"保留我的"重推；先关闭对话框打开编辑器。
-        onClose();
-        window.dispatchEvent(new CustomEvent("mincal:resolve-merge", { detail: conflict.id }));
-      } else {
-        await useEventStore.getState().resolveConflict("mine");
-        setMessage(useEventStore.getState().syncStatus === "conflict"
-          ? "仍有冲突未解决，请继续处理。"
-          : "已按你的版本重新上传。");
-        if (useEventStore.getState().syncStatus !== "conflict") onClose();
-      }
+      if (action === "local") await resolveLocal(conflict);
+      else await resolveRemote(conflict);
+      if (loadConflicts().length === 0) onClose();
+      else setMessage("仍有冲突未解决，请继续处理。");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "操作失败，请稍后重试");
     } finally {
@@ -58,7 +97,7 @@ export function ConflictDialog({ onClose }: { onClose: () => void }) {
         aria-modal="true"
         aria-label="同步冲突"
         tabIndex={-1}
-        className="w-[420px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] rounded-2xl overflow-hidden flex flex-col"
+        className="w-[440px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] rounded-2xl overflow-hidden flex flex-col"
         style={{
           background: "var(--bg-secondary)",
           boxShadow: "var(--shadow-popup)",
@@ -77,53 +116,39 @@ export function ConflictDialog({ onClose }: { onClose: () => void }) {
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
           <p className="text-xs mb-3" style={{ color: "var(--text-secondary)" }}>
-            这个日程在其他设备上被修改过，本地还有未上传的修改。请选择如何处理：
+            这个日程在其他设备上被修改过。请选择保留哪个版本：
           </p>
 
-          <div className="grid grid-cols-2 gap-2 mb-3">
-            <div className="rounded-lg p-2.5 text-xs" style={{ background: "var(--bg-tertiary)", border: "1px dashed var(--warning)" }}>
-              <div className="font-medium mb-1" style={{ color: "var(--warning)" }}>我的版本</div>
-              <div style={{ color: "var(--text-primary)" }}>{local?.title || "（已删除）"}</div>
-              <div className="mt-1" style={{ color: "var(--text-tertiary)" }}>
-                {local ? `${format(local.start_time, "M月d日 HH:mm")} – ${format(local.end_time, "HH:mm")}` : "本地已无此日程"}
-              </div>
-              {local?.location && <div className="mt-0.5" style={{ color: "var(--text-tertiary)" }}>{local.location}</div>}
-            </div>
-            <div className="rounded-lg p-2.5 text-xs" style={{ background: "var(--bg-tertiary)" }}>
-              <div className="font-medium mb-1" style={{ color: "var(--text-secondary)" }}>服务器版本</div>
-              <div style={{ color: "var(--text-primary)" }}>版本号 {conflict.server_version}</div>
-              <div className="mt-1" style={{ color: "var(--text-tertiary)" }}>
-                {local ? `本地版本 ${local.version}，落后于服务器` : "本地已删除，服务器仍有记录"}
-              </div>
-            </div>
+          <div className="grid grid-cols-2 gap-2 mb-3" data-testid="conflict-columns">
+            <VersionColumn title="本地版本" snapshot={local} highlight />
+            <VersionColumn
+              title={`服务器版本 v${server.version ?? "?"}`}
+              snapshot={server}
+            />
           </div>
 
-          {message && <p role="status" className="text-xs mb-2" style={{ color: "var(--warning)" }}>{message}</p>}
+          {message && (
+            <p role="status" className="text-xs mb-2" style={{ color: "var(--warning)" }}>
+              {message}
+            </p>
+          )}
 
           <div className="flex flex-col gap-1.5">
             <button
-              className="w-full py-2 rounded-lg text-xs font-medium text-white pressable disabled:opacity-60"
+              className="mincal-resolve-local w-full py-2 rounded-lg text-xs font-medium text-white pressable disabled:opacity-60"
               style={{ background: "var(--accent)" }}
-              disabled={busy || syncStatus === "syncing"}
-              onClick={() => void run("mine")}
+              disabled={busy}
+              onClick={() => void run("local")}
             >
-              保留我的（覆盖服务器）
+              保留本地（覆盖服务器）
             </button>
             <button
-              className="w-full py-2 rounded-lg text-xs pressable disabled:opacity-60"
+              className="mincal-resolve-remote w-full py-2 rounded-lg text-xs pressable disabled:opacity-60"
               style={{ border: "1px solid var(--border)", color: "var(--text-primary)" }}
-              disabled={busy || syncStatus === "syncing"}
-              onClick={() => void run("server")}
+              disabled={busy}
+              onClick={() => void run("remote")}
             >
-              采用服务器版本（丢弃我的修改）
-            </button>
-            <button
-              className="w-full py-2 rounded-lg text-xs pressable disabled:opacity-60"
-              style={{ border: "1px solid var(--border)", color: "var(--text-primary)" }}
-              disabled={busy || syncStatus === "syncing"}
-              onClick={() => void run("merge")}
-            >
-              合并（手动编辑后上传）
+              采用远端（丢弃本地修改）
             </button>
           </div>
         </div>

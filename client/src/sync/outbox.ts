@@ -157,18 +157,26 @@ function readConflicts(): ConflictRecord[] {
   }
 }
 
+function writeConflicts(list: ConflictRecord[]): void {
+  try {
+    localStorage.setItem(CONFLICTS_KEY, JSON.stringify(list));
+  } catch {
+    /* 存储不可用时静默降级，不阻断同步主流程 */
+  }
+}
+
 /**
  * 记录一条冲突（409 / version 不匹配）：同一 id 只保留最新一条，
  * 避免冲突表无限增长。
  */
 export function recordConflict(rec: ConflictRecord): void {
-  try {
-    const list = readConflicts();
-    const next = [...list.filter((c) => c.id !== rec.id), rec];
-    localStorage.setItem(CONFLICTS_KEY, JSON.stringify(next));
-  } catch {
-    /* 存储不可用时静默降级，不阻断同步主流程 */
-  }
+  const list = readConflicts();
+  writeConflicts([...list.filter((c) => c.id !== rec.id), rec]);
+}
+
+/** 用户解决某条冲突后出队（US-013）：同一 id 的记录被移除 */
+export function removeConflict(id: string): void {
+  writeConflicts(readConflicts().filter((c) => c.id !== id));
 }
 
 export function loadConflicts(): ConflictRecord[] {
