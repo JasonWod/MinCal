@@ -46,6 +46,9 @@ export function setToken(token: string) {
 }
 
 export function getToken(): string {
+  // 技术债（待迁移，US-012）：过渡期仍保留 Authorization: Bearer 令牌存储。
+  // 目标态是 HttpOnly 会话 cookie（后端已随 login/register 签发 mincal_session），
+  // 迁移完成后应删除此函数及 setToken/clearToken 的本地存储写入。
   return getCredential("mincal_token") || accessToken;
 }
 
@@ -59,10 +62,25 @@ export async function initCredentials(): Promise<void> {
   await loadCredentials();
 }
 
+/** 读取指定 cookie（US-012：double-submit 需要 JS 读出 csrf_token 放进请求头）。 */
+function readCookie(name: string): string {
+  try {
+    const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+    return match ? decodeURIComponent(match[1]) : "";
+  } catch {
+    return "";
+  }
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  // US-012：非安全方法要求 double-submit——X-CSRF-Token 头必须与 csrf_token cookie 一致。
+  if (!["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) {
+    const csrf = readCookie("csrf_token");
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
   // US-007：工作区身份随每个请求携带（纯本机偏好，后端可选用）。
   headers["X-Workspace-Id"] = getWorkspaceId();
   headers["X-Device-Label"] = encodeURIComponent(getDeviceLabel());
@@ -71,6 +89,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
+    // US-012：携带 HttpOnly 会话 cookie（mincal_session / csrf_token）。
+    credentials: "include",
   });
 
   if (res.status === 401) {

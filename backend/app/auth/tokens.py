@@ -34,7 +34,7 @@ def extract_salt(password_hash: str) -> str:
     return password_hash[:29] if password_hash.startswith("$2") else ""
 
 
-def create_access_token(user_id: uuid.UUID, username: str, token_version: int = 1) -> str:
+def create_access_token(user_id: uuid.UUID, username: str, token_version: int = 1, family_id: str | None = None) -> str:
     expire = datetime.now(timezone.utc) + timedelta(hours=settings.jwt_expire_hours)
     payload = {
         "sub": str(user_id),
@@ -44,6 +44,10 @@ def create_access_token(user_id: uuid.UUID, username: str, token_version: int = 
         "exp": expire,
         "type": "access",
     }
+    # US-012：携带 family_id（fid），登出时可精确吊销本次登录会话的 family，
+    # 而不影响该用户其他设备上的会话。
+    if family_id:
+        payload["fid"] = str(family_id)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 

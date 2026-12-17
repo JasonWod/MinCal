@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("httpx", reason="需要 httpx（FastAPI TestClient 依赖）")
 
-from fastapi import HTTPException  # noqa: E402
+from fastapi import HTTPException, Response  # noqa: E402
 from jose import jwt as jose_jwt  # noqa: E402
 
 from app.auth import lifecycle  # noqa: E402
@@ -256,7 +256,7 @@ def test_login_success_writes_audit(monkeypatch):
         stored.append(raw)
 
     monkeypatch.setattr(lifecycle, "store_token", fake_store)
-    pair = asyncio.run(login(LoginRequest(username="alice", password="whatever"), _request(), db))
+    pair = asyncio.run(login(LoginRequest(username="alice", password="whatever"), _request(), Response(), db))
     audits = _audits(db)
     assert [a.event_type for a in audits] == ["login_success"]
     assert audits[0].ip == "203.0.113.5"
@@ -272,7 +272,7 @@ def test_login_failure_writes_audit_without_password(monkeypatch):
     monkeypatch.setattr(auth_router, "login_guard", LoginGuard())
     monkeypatch.setattr(auth_router, "verify_password", lambda plain, hashed: False)
     with pytest.raises(HTTPException):
-        asyncio.run(login(LoginRequest(username="alice", password="secret-pass123"), _request(), db))
+        asyncio.run(login(LoginRequest(username="alice", password="secret-pass123"), _request(), Response(), db))
     audits = _audits(db)
     assert [a.event_type for a in audits] == ["login_failure"]
     assert audits[0].detail == "invalid credentials"

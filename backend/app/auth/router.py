@@ -6,18 +6,25 @@
   * /auth/refresh 由查询参数改为 JSON 请求体，避免长期令牌落入访问日志
   * US-001：登录失败计数锁定（A07）+ 限速（A09）+ 统一错误文案（A05）
   * US-008：refresh 族轮换与重用检测、logout-all、审计写入（A02/A05/A08）
+  * US-012：login/register/logout 签发与清除 HttpOnly 会话 cookie + CSRF token
 """
 import logging
 import uuid as uuid_lib
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import lifecycle
 from app.auth.audit import log_audit_event
+from app.auth.csrf import (
+    SESSION_COOKIE,
+    clear_session_cookies,
+    generate_csrf_token,
+    set_session_cookies,
+)
 from app.auth.deps import get_current_user
 from app.auth.tokens import (
     create_access_token,
@@ -51,7 +58,7 @@ def _as_utc(dt: datetime) -> datetime:
 
 
 @router.post("/register", response_model=UserOut, status_code=201)
-async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
+async def register(data: UserCreate, response: Response, db: AsyncSession = Depends(get_db)):
     existing = await db.execute(select(User).where(User.username == data.username))
     if existing.scalar_one_or_none():
         raise HTTPException(409, "用户名已存在")
@@ -73,6 +80,13 @@ async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
         await db.rollback()
         raise HTTPException(409, "用户名已存在")
     await db.refresh(user)
+    # US-012：注册成功即建立会话——签发 HttpOnly 会话 cookie + CSRF token
+    family_id = uuid_lib.uuid4()
+    set_session_cookies(
+        response,
+        create_access_token(user.id, user.username, 1, family_id=str(family_id)),
+        generate_csrf_token(),
+    )
     return UserOut(
         id=str(user.id),
         username=user.username,
@@ -84,7 +98,12 @@ async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenPair)
-async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+async def login(
+    data: LoginRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
     # A07/A09：锁定与限速均按 username 计数。
     # 仅信任对端 IP（request.client），不解析 X-Forwarded-For，防止伪造头绕过限速。
     ip = request.client.host if request.client else "unknown"
@@ -113,27 +132,41 @@ async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends
     refresh_jwt = create_refresh_token(user.id, tv, family_id=str(family_id))
     await lifecycle.store_token(db, user.id, family_id, refresh_jwt)
     await log_audit_event(db, "login_success", data.username, ip, detail=f"family={family_id}")
+    # US-012：响应体仍返回 access token（过渡期），同时签发 HttpOnly 会话 cookie。
+    # 会话 cookie 内嵌 family_id，登出时可只吊销本次登录的 family，不误伤其他设备。
+    access_jwt = create_access_token(user.id, user.username, tv, family_id=str(family_id))
+    set_session_cookies(response, access_jwt, generate_csrf_token())
     return TokenPair(
-        access_token=create_access_token(user.id, user.username, tv),
+        access_token=access_jwt,
         refresh_token=refresh_jwt,
     )
 
 
 @router.post("/logout")
-async def logout(request: Request, db: AsyncSession = Depends(get_db)):
-    """退出登录：JWT 无状态，服务端不保存会话；客户端丢弃令牌即可。
+async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
+    """退出登录：清除会话 cookie 并吊销本次登录的 refresh family（US-012）。
 
-    此处仅校验令牌格式合法，防止前端拿着畸形令牌误报成功；写入审计日志。
+    令牌来源：Authorization: Bearer 头（过渡期旧客户端）或 mincal_session cookie。
+    family 吊销复用 US-008 的 lifecycle.revoke_family；旧版令牌无 fid 载荷时
+    仅清 cookie + 审计（无法定位 family，不做全账号吊销以免误伤其他设备）。
     需要全端失效时请调用 /auth/logout-all（token_version 自增）。
     """
     auth = request.headers.get("authorization", "")
-    if not auth.lower().startswith("bearer "):
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.cookies.get(SESSION_COOKIE, "")
+    if not token:
         raise HTTPException(401, "未登录")
-    payload = decode_token(auth[7:].strip())
+    payload = decode_token(token)
     if not payload or payload.get("type") != "access":
         raise HTTPException(401, "无效令牌")
     username = str(payload.get("username") or payload.get("user_id") or "")
-    await log_audit_event(db, "logout", username, _client_ip(request))
+    fid = payload.get("fid")
+    if fid:
+        try:
+            await lifecycle.revoke_family(db, uuid_lib.UUID(str(fid)))
+        except (ValueError, TypeError):
+            logger.warning("logout: 非法 family_id=%r，跳过吊销", fid)
+    await log_audit_event(db, "logout", username, _client_ip(request), detail=f"family={fid}" if fid else None)
+    clear_session_cookies(response)
     return {"detail": "已登出"}
 
 

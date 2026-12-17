@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.auth.router import router as auth_router
+from app.auth.csrf import CSRFProtectMiddleware
 from app.events.router import router as events_router
 from app.sync.router import router as sync_router
 # 注意：users/router.py 是未挂载的死代码，暂不启用
@@ -36,6 +37,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- CSRF 防护（US-012 / A06）---
+# double-submit：带会话 cookie 的非安全方法请求要求 X-CSRF-Token 与 csrf_token cookie 一致。
+app.add_middleware(CSRFProtectMiddleware)
 
 
 # --- 策略异常统一转 HTTP（避免落到 500）---
