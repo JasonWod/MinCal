@@ -182,6 +182,31 @@ mod wv2 {
 }
 
 pub mod secure_store;
+pub mod window_state;
+
+/// 保存主窗口当前位置/尺寸（US-002）。任何一步失败都只打日志，不影响主流程。
+fn persist_main_window_state(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+            save_position(pos.x, pos.y, size.width, size.height);
+        }
+    }
+}
+
+fn save_position(x: i32, y: i32, width: u32, height: u32) {
+    let Some(path) = window_state::state_path() else {
+        return;
+    };
+    let state = window_state::WindowState {
+        x,
+        y,
+        width,
+        height,
+    };
+    if let Err(e) = window_state::save_state(&path, &state) {
+        log(&format!("window_state: save failed: {}", e));
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -197,7 +222,15 @@ pub fn run() {
     wv2::ensure();
 
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init());
+        .plugin(tauri_plugin_shell::init())
+        // 单实例（US-002）：二次启动时唤醒已有实例的主窗口，而不是再开一个进程
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }));
     let builder = secure_store::register(builder);
     let builder = builder.setup(|app: &mut App| {
             let has_icon = app.default_window_icon().is_some();
@@ -228,7 +261,11 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle_popup" => toggle_window(app, "tray-popup"),
                     "open_main" => show_window(app, "main"),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // 退出前保存窗口位置（US-002），再真正终止进程
+                        persist_main_window_state(app);
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -261,16 +298,63 @@ pub fn run() {
                 position_near_tray(&window);
             }
 
+            // --- 恢复主窗口位置/尺寸（US-002 D01）---
+            // 取主显示器 rect 做边界钳制：副屏断开或分辨率变化后，
+            // 旧坐标可能落在屏幕外，钳回主屏可见区域再显示。
+            if let Some(path) = window_state::state_path() {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Some(state) = window_state::load_state(&path) {
+                        if let Ok(Some(mon)) = window.primary_monitor() {
+                            let mp = mon.position();
+                            let ms = mon.size();
+                            let (cx, cy) = window_state::clamp_position(
+                                state.x, state.y, state.width, state.height,
+                                mp.x, mp.y, ms.width, ms.height,
+                            );
+                            let _ = window.set_position(tauri::Position::Physical(
+                                tauri::PhysicalPosition::new(cx, cy),
+                            ));
+                            let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+                                state.width, state.height,
+                            )));
+                            log(&format!(
+                                "window_state: restored ({},{}) {}x{} -> clamped ({},{})",
+                                state.x, state.y, state.width, state.height, cx, cy
+                            ));
+                        }
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+
             log("setup: COMPLETE (if you see this, startup succeeded)");
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = &event {
-                if window.label() == "main" {
-                    log("main window close requested -> hide to tray");
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if window.label() == "main" {
+                        log("main window close requested -> save state, hide to tray");
+                        if let (Ok(pos), Ok(size)) =
+                            (window.outer_position(), window.outer_size())
+                        {
+                            save_position(pos.x, pos.y, size.width, size.height);
+                        }
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
+                tauri::WindowEvent::Destroyed => {
+                    // 窗口销毁是最后一次保存机会（正常退出/被回收）
+                    if let (Ok(pos), Ok(size)) =
+                        (window.outer_position(), window.outer_size())
+                    {
+                        save_position(pos.x, pos.y, size.width, size.height);
+                    }
+                }
+                _ => {}
             }
         });
 
