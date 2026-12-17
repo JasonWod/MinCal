@@ -61,7 +61,8 @@ class EventCreate(BaseModel):
     description: Optional[str] = None
     start_time: datetime
     end_time: datetime
-    location: Optional[str] = None
+    # B06：与数据库 String(512) 对齐，避免入库时才报错
+    location: Optional[str] = Field(None, max_length=512)
     recurrence: Optional[str] = None
     reminder_min: Optional[int] = None
     color: Optional[str] = None
@@ -105,7 +106,7 @@ class EventUpdate(BaseModel):
     description: Optional[str] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
-    location: Optional[str] = None
+    location: Optional[str] = Field(None, max_length=512)
     recurrence: Optional[str] = None
     reminder_min: Optional[int] = None
     color: Optional[str] = None
@@ -132,7 +133,8 @@ class EventUpdate(BaseModel):
 class EventOut(BaseModel):
     id: str
     owner_id: str
-    owner_display_name: str
+    # B04：busy 掩码会把署名置 None，模型必须允许空署名，否则整条列表校验失败。
+    owner_display_name: Optional[str] = None
     title: str
     description: Optional[str] = None
     start_time: datetime
@@ -231,8 +233,9 @@ async def list_events(
     owner_scope = resolve_owner_scope(owner, user.id)
 
     query = select(Event).options(selectinload(Event.owner)).where(
+        # B06：与客户端 eventUtils.overlapsRange 统一为半开区间 start < rangeEnd && end > rangeStart
         Event.start_time < end,
-        Event.end_time >= start,
+        Event.end_time > start,
         Event.deleted == False,
         visible_to(user.id),
     )
@@ -291,7 +294,9 @@ async def update_event(
     validate_time_range(changes.get("start_time", event.start_time), changes.get("end_time", event.end_time))
 
     for field, val in changes.items():
-        if field in PROTECTED_FIELDS or not hasattr(event, field):
+        # B05：attendees 是 ORM 关系集合，不能走通用赋值（会 AttributeError），
+        # 统一交给下方 _replace_attendees 处理。
+        if field in PROTECTED_FIELDS or field == "attendees" or not hasattr(event, field):
             continue
         setattr(event, field, val)
 

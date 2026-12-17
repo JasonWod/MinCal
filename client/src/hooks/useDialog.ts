@@ -14,6 +14,8 @@ export function useDialog(onClose: () => void) {
     if (!root?.contains(document.activeElement)) (focusable()[0] ?? root)?.focus();
     const key = (e: KeyboardEvent) => {
       if (contextMenuIsOpen()) return;
+      // C05：输入法组合期间的按键（如中文候选确认）不触发弹窗快捷键。
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") { e.preventDefault(); closeRef.current(); }
       if (e.key === "Tab") {
         const items = focusable();

@@ -71,6 +71,9 @@ def parse_uuid(value, field: str = "id") -> uuid.UUID:
 def validate_time_range(start, end) -> None:
     if start is None or end is None:
         raise InvalidError("start_time 与 end_time 均为必填")
+    # B06：带偏移与naive时间直接比较会抛 TypeError（500），统一拒绝混合口径。
+    if (getattr(start, "tzinfo", None) is None) != (getattr(end, "tzinfo", None) is None):
+        raise InvalidError("start_time 与 end_time 必须同为带时区或同为本地时间")
     if end <= start:
         raise InvalidError("end_time 必须晚于 start_time")
 

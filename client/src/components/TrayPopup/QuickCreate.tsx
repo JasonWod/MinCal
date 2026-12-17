@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useEventStore } from "../../stores/eventStore";
 import { X } from "lucide-react";
 import { format, addMinutes } from "date-fns";
@@ -12,6 +12,11 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [discardRequested, setDiscardRequested] = useState(false);
+
+  // C04：草稿日期跟随顶栏浏览日（翻日保留标题/时间/时长，只改目标日）。
+  useEffect(() => {
+    setDay(format(date, "yyyy-MM-dd"));
+  }, [date]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,6 +62,7 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
         <input
           type="text"
           value={title}
+          maxLength={512}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="事件标题..."
           className="w-full px-2 py-1.5 rounded-md text-sm border outline-none"

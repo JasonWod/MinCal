@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 
@@ -75,23 +76,39 @@ app.include_router(sync_router)
 
 @app.on_event("startup")
 async def startup():
-    try:
-        await init_db()
-    except Exception as e:
-        logger.warning(f"DB not ready yet: {e}. Will retry on first request.")
+    # B08：数据库可能晚于服务启动。原实现只试一次就承诺"首次请求重试"，
+    # 但没有任何代码兑现该承诺。改为后台有限次退避重试，就绪状态由 /health 反映。
+    asyncio.get_event_loop().create_task(_init_db_with_retry())
+
+
+async def _init_db_with_retry(max_attempts: int = 10, base_delay: float = 1.0):
+    for attempt in range(1, max_attempts + 1):
+        try:
+            await init_db()
+            logger.info("database initialized on attempt %d", attempt)
+            return
+        except Exception as e:  # noqa: BLE001
+            logger.warning("DB init attempt %d/%d failed: %s", attempt, max_attempts, e)
+            if attempt < max_attempts:
+                await asyncio.sleep(min(base_delay * 2 ** (attempt - 1), 30))
+    logger.error("database not ready after %d attempts; /health will report degraded", max_attempts)
 
 
 @app.get("/health")
 async def health():
-    """健康检查带数据库探活（F-17）。
+    """健康检查带数据库探活（F-17 + B08）。
 
-    DB 不可用时返回 503，避免容器编排把“进程活着”误判为“服务健康”。
+    - 连接失败或 events 表尚未建好时返回 503，
+      避免容器编排把"进程活着但表未就绪"误判为"服务健康"。
     """
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
+            row = await conn.execute(text("SELECT to_regclass('events')"))
+            if row.scalar() is None:
+                raise RuntimeError("events table missing")
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f"health: 数据库不可用: {exc}")
+        logger.warning(f"health: 数据库不可用或未就绪: {exc}")
         return JSONResponse(
             status_code=503,
             content={"status": "degraded", "service": "mincal", "database": "down"},

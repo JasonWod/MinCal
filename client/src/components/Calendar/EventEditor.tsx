@@ -71,6 +71,36 @@ export function EventEditor({
   const [showDetails, setShowDetails] = useState(Boolean(draft.location || draft.description));
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // C03：切换全天时保留原计时时段。记录最近一次非全天的起止值，
+  // 反选全天时恢复；没有原计时值（新建）才用 09:00–09:30 兜底。
+  const lastTimed = useRef<{ start: string; end: string } | null>(null);
+  useEffect(() => {
+    if (!allDay && startStr && endStr) lastTimed.current = { start: startStr, end: endStr };
+  }, [allDay, startStr, endStr]);
+
+  const toggleAllDay = (checked: boolean) => {
+    setAllDay(checked);
+    if (checked) {
+      // C03：原结束恰好为零点（排他）时，最后占用日是前一天，
+      // 否则勾全天会把 15日23:30–16日00:00 变成覆盖 48 小时。
+      const startDate = startStr.slice(0, 10);
+      const endDate = endStr.slice(0, 10);
+      if (endDate < startDate) { setEndStr(startDate); return; }
+      if (endDate !== startDate && endStr.slice(11, 16) === "00:00") {
+        const d = new Date(`${endDate}T00:00`);
+        d.setDate(d.getDate() - 1);
+        setEndStr(toLocalInput(d.toISOString()).slice(0, 10));
+      }
+    } else {
+      const t = lastTimed.current;
+      if (t) { setStartStr(t.start); setEndStr(t.end); }
+      else {
+        setStartStr(`${startStr.slice(0, 10)}T09:00`);
+        setEndStr(`${endStr.slice(0, 10)}T09:30`);
+      }
+    }
+  };
+
   const [saving, setSaving] = useState(false);
   const [discardRequested, setDiscardRequested] = useState(false);
   const snapshot = JSON.stringify([title, location, description, color, visibility, allDay, startStr, endStr]);
@@ -217,12 +247,15 @@ export function EventEditor({
               if (error) setError("");
             }}
             onKeyDown={(e) => {
+              // C05：输入法组合期间的 Enter/Esc 留给候选词确认，不触发保存。
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 handleSave();
               }
             }}
             placeholder="例如：产品评审 / 与客户午餐"
+            maxLength={512}
             aria-label="事件标题"
             className="w-full px-3 py-2 rounded-lg text-sm border outline-none"
             style={inputStyle}
@@ -266,13 +299,7 @@ export function EventEditor({
             type="checkbox"
             checked={allDay}
             disabled={!isOwner || saving}
-            onChange={(e) => {
-              setAllDay(e.target.checked);
-              if (!e.target.checked) {
-                setStartStr(`${startStr.slice(0, 10)}T09:00`);
-                setEndStr(`${endStr.slice(0, 10)}T09:30`);
-              } else if (endStr.slice(0, 10) < startStr.slice(0, 10)) setEndStr(startStr);
-            }}
+            onChange={(e) => toggleAllDay(e.target.checked)}
             aria-label="全天"
           />
           全天事件
@@ -289,6 +316,7 @@ export function EventEditor({
           type="text"
           value={location}
           disabled={!isOwner || saving}
+          maxLength={512}
           onChange={(e) => setLocation(e.target.value)}
           placeholder="地点…"
           aria-label="地点"

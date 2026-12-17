@@ -266,10 +266,12 @@ async def push_changes(
         try:
             async with db.begin_nested():
                 result, broadcast = await _apply_change(db, user, op, data)
-                if broadcast is not None:
-                    pending_broadcasts.append(broadcast)
-                results.append(result)
+                # B03：先在保存点内 flush，成功退出保存点后才登记回执，
+                # 避免 flush 失败时同一条操作既进 results 又进 invalid（一条操作两个结果）。
                 await db.flush()
+            results.append(result)
+            if broadcast is not None:
+                pending_broadcasts.append(broadcast)
         except InvalidError as exc:
             results.append({"id": data.get("id"), "status": "invalid", "error": exc.message})
         except IntegrityError:
@@ -308,7 +310,7 @@ async def pull_changes(
     new_version = events[-1].version if events else since
     if new_version != since:
         cursor = SyncCursor(user_id=user.id, last_event_ver=new_version)
-        db.merge(cursor)
+        await db.merge(cursor)  # B07：merge 是协程，漏 await 会产生未等待告警且进度不落库
         await db.commit()
 
     return {

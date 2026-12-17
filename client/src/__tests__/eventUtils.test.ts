@@ -9,6 +9,7 @@ import {
   overlapsRange,
   nextHalfHour,
   truncate,
+  calendarDropPatch,
 } from "../lib/eventUtils";
 
 describe("日历事件署名", () => {
@@ -140,5 +141,65 @@ describe("nextHalfHour / truncate", () => {
 
   it("超长标题被截断", () => {
     expect(truncate("A".repeat(80), 60).length).toBe(60);
+  });
+});
+describe("calendarDropPatch（C02）", () => {
+  const timed = {
+    start_time: "2026-12-16T02:00:00.000Z", // 10:00 上海
+    end_time: "2026-12-16T03:00:00.000Z",   // 11:00 上海
+    all_day: false,
+  };
+
+  it("计时事件拖至次日全天区（end 为 null）时按自然日计算，不沿用旧结束点", () => {
+    const patch = calendarDropPatch(
+      { event: { start: new Date("2026-12-17T00:00:00+08:00"), end: null, allDay: true } },
+      timed
+    );
+    expect(patch).not.toBeNull();
+    expect(patch!.all_day).toBe(true);
+    expect(patch!.start_time).toBe("2026-12-16T16:00:00.000Z");
+    // 结束为次日零点（排他），绝不能回退到上一日期的旧结束点
+    expect(patch!.end_time).toBe("2026-12-17T16:00:00.000Z");
+    expect(new Date(patch!.end_time).getTime()).toBeGreaterThan(new Date(patch!.start_time).getTime());
+  });
+
+  it("同类移动缺结束时间时保留原持续时间", () => {
+    const patch = calendarDropPatch(
+      { event: { start: new Date("2026-12-16T04:00:00.000Z"), end: null, allDay: false } },
+      timed
+    );
+    expect(patch!.start_time).toBe("2026-12-16T04:00:00.000Z");
+    expect(patch!.end_time).toBe("2026-12-16T05:00:00.000Z"); // 保持 1 小时时长
+    expect(patch!.all_day).toBe(false);
+  });
+
+  it("逆序区间返回 null，由调用方还原画面", () => {
+    const patch = calendarDropPatch(
+      { event: { start: new Date("2026-12-16T03:00:00.000Z"), end: new Date("2026-12-16T02:00:00.000Z"), allDay: false } },
+      timed
+    );
+    expect(patch).toBeNull();
+  });
+
+  it("原事件时长非法时用 30 分钟兜底", () => {
+    const patch = calendarDropPatch(
+      { event: { start: new Date("2026-12-16T04:00:00.000Z"), end: null, allDay: false } },
+      { start_time: "2026-12-16T03:00:00.000Z", end_time: "2026-12-16T02:00:00.000Z", all_day: false }
+    );
+    expect(patch!.end_time).toBe("2026-12-16T04:30:00.000Z");
+  });
+});
+
+describe("nextHalfHour 边界（C10）", () => {
+  it("10:30:18 返回严格晚于现在的 11:00，而不是已过去的 10:30", () => {
+    const d = nextHalfHour(new Date(2026, 9, 26, 10, 30, 18));
+    expect(d.getHours()).toBe(11);
+    expect(d.getMinutes()).toBe(0);
+  });
+
+  it("恰好落在整点上时取下一个半点", () => {
+    const d = nextHalfHour(new Date(2026, 9, 26, 10, 0, 0));
+    expect(d.getHours()).toBe(10);
+    expect(d.getMinutes()).toBe(30);
   });
 });
