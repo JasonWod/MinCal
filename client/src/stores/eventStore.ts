@@ -10,6 +10,7 @@ import {
   deleteLocalEvent,
 } from "../lib/localStore";
 import * as api from "../lib/api";
+import { syncExecutor } from "../sync/syncExecutor";
 import { syncIdentityQuery } from "../lib/workspace";
 
 // Local-first event store.
@@ -60,6 +61,8 @@ interface EventStore {
   localCreate: (data: Record<string, unknown>) => Promise<void>;
   localUpdate: (id: string, data: Record<string, unknown>) => Promise<void>;
   localDelete: (id: string) => Promise<void>;
+  /** 服务器确认后的回写：把已确认的事件版本写回本地（同样经执行器串行化） */
+  localRestore: (id: string, data: Record<string, unknown>) => Promise<void>;
 
   // Sync (optional, only when connected)
   syncNow: () => Promise<void>;
@@ -140,53 +143,71 @@ export const useEventStore = create<EventStore>((set, get) => {
     setVersion: (v) => set({ version: v }),
     setPendingCount: (n) => set({ pendingCount: n }),
 
-    localCreate: async (data) => {
-      const { selfId, currentUser, localUser } = get();
-      const now = new Date().toISOString();
-      const event: EventItem = {
-        id: crypto.randomUUID(),
-        owner_id: selfId,
-        owner_display_name: currentUser?.display_name || localUser.display_name,
-        title: (data.title as string) || "新事件",
-        description: data.description as string | undefined,
-        start_time: data.start_time as string,
-        end_time: data.end_time as string,
-        location: data.location as string | undefined,
-        color: data.color as string | undefined,
-        visibility: (data.visibility as EventItem["visibility"]) || "busy",
-        all_day: (data.all_day as boolean) || false,
-        created_at: now,
-        updated_at: now,
-        version: 1,
-      };
-      await putLocalEvent(event);
-      get().addEvent(event);
-      if (get().syncEnabled) get().pushLocalChange("create", { ...data, id: event.id });
-    },
+    // 本地变更的同步副作用统一经 syncExecutor 串行执行，
+    // 保证同一事件的连续修改按入队顺序生效、不互相覆盖。
+    localCreate: (data) =>
+      syncExecutor.enqueue(async () => {
+        const { selfId, currentUser, localUser } = get();
+        const now = new Date().toISOString();
+        const event: EventItem = {
+          id: crypto.randomUUID(),
+          owner_id: selfId,
+          owner_display_name: currentUser?.display_name || localUser.display_name,
+          title: (data.title as string) || "新事件",
+          description: data.description as string | undefined,
+          start_time: data.start_time as string,
+          end_time: data.end_time as string,
+          location: data.location as string | undefined,
+          color: data.color as string | undefined,
+          visibility: (data.visibility as EventItem["visibility"]) || "busy",
+          all_day: (data.all_day as boolean) || false,
+          created_at: now,
+          updated_at: now,
+          version: 1,
+        };
+        await putLocalEvent(event);
+        get().addEvent(event);
+        if (get().syncEnabled) get().pushLocalChange("create", { ...data, id: event.id });
+      }),
 
-    localUpdate: async (id, data) => {
-      const existing = get().events.find((e) => e.id === id);
-      if (!existing) return;
-      if (!isOwnerOf(existing, get().selfId)) throw new Error("仅创建者可以修改日程");
-      const updated: EventItem = {
-        ...existing,
-        ...(data as Partial<EventItem>),
-        updated_at: new Date().toISOString(),
-        version: existing.version + 1,
-      };
-      await putLocalEvent(updated);
-      get().updateEvent(updated);
-      if (get().syncEnabled) get().pushLocalChange("update", { ...data, id, version: existing.version });
-    },
+    localUpdate: (id, data) =>
+      syncExecutor.enqueue(async () => {
+        const existing = get().events.find((e) => e.id === id);
+        if (!existing) return;
+        if (!isOwnerOf(existing, get().selfId)) throw new Error("仅创建者可以修改日程");
+        const updated: EventItem = {
+          ...existing,
+          ...(data as Partial<EventItem>),
+          updated_at: new Date().toISOString(),
+          version: existing.version + 1,
+        };
+        await putLocalEvent(updated);
+        get().updateEvent(updated);
+        if (get().syncEnabled) get().pushLocalChange("update", { ...data, id, version: existing.version });
+      }),
 
-    localDelete: async (id) => {
-      const existing = get().events.find((e) => e.id === id);
-      if (!existing) return;
-      if (!isOwnerOf(existing, get().selfId)) throw new Error("仅创建者可以删除日程");
-      await deleteLocalEvent(id);
-      get().deleteEvent(id);
-      if (get().syncEnabled) get().pushLocalChange("delete", { id });
-    },
+    localDelete: (id) =>
+      syncExecutor.enqueue(async () => {
+        const existing = get().events.find((e) => e.id === id);
+        if (!existing) return;
+        if (!isOwnerOf(existing, get().selfId)) throw new Error("仅创建者可以删除日程");
+        await deleteLocalEvent(id);
+        get().deleteEvent(id);
+        if (get().syncEnabled) get().pushLocalChange("delete", { id });
+      }),
+
+    localRestore: (id, data) =>
+      syncExecutor.enqueue(async () => {
+        const existing = get().events.find((e) => e.id === id);
+        if (!existing) return;
+        const restored: EventItem = {
+          ...existing,
+          ...(data as Partial<EventItem>),
+          updated_at: new Date().toISOString(),
+        };
+        await putLocalEvent(restored);
+        get().updateEvent(restored);
+      }),
 
     syncNow: async () => {
       if (!get().syncEnabled) return;
