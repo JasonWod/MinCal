@@ -2,7 +2,7 @@ use std::io::Write;
 use tauri::{
     menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Manager, Wry, WebviewWindow,
+    App, AppHandle, Manager, WebviewWindow, Wry,
 };
 
 // ---------------------------------------------------------------------------
@@ -24,7 +24,11 @@ fn log_file_path() -> Option<std::path::PathBuf> {
 fn log(msg: &str) {
     eprintln!("[MinCal] {}", msg);
     if let Some(path) = log_file_path() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             let _ = writeln!(f, "[MinCal] {}", msg);
         }
     }
@@ -232,7 +236,8 @@ pub fn run() {
             }
         }));
     let builder = secure_store::register(builder);
-    let builder = builder.setup(|app: &mut App| {
+    let builder = builder
+        .setup(|app: &mut App| {
             let has_icon = app.default_window_icon().is_some();
             log(&format!(
                 "setup: entering; default_window_icon present = {}",
@@ -250,8 +255,7 @@ pub fn run() {
             let separator = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "退出 MinCal", true, None::<&str>)?;
 
-            let items: [&dyn IsMenuItem<Wry>; 4] =
-                [&toggle_popup, &open_main, &separator, &quit];
+            let items: [&dyn IsMenuItem<Wry>; 4] = [&toggle_popup, &open_main, &separator, &quit];
             let menu = Menu::with_items(app, &items)?;
 
             log("setup: building system tray...");
@@ -308,15 +312,21 @@ pub fn run() {
                             let mp = mon.position();
                             let ms = mon.size();
                             let (cx, cy) = window_state::clamp_position(
-                                state.x, state.y, state.width, state.height,
-                                mp.x, mp.y, ms.width, ms.height,
+                                state.x,
+                                state.y,
+                                state.width,
+                                state.height,
+                                mp.x,
+                                mp.y,
+                                ms.width,
+                                ms.height,
                             );
                             let _ = window.set_position(tauri::Position::Physical(
                                 tauri::PhysicalPosition::new(cx, cy),
                             ));
-                            let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
-                                state.width, state.height,
-                            )));
+                            let _ = window.set_size(tauri::Size::Physical(
+                                tauri::PhysicalSize::new(state.width, state.height),
+                            ));
                             log(&format!(
                                 "window_state: restored ({},{}) {}x{} -> clamped ({},{})",
                                 state.x, state.y, state.width, state.height, cx, cy
@@ -337,8 +347,7 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == "main" {
                         log("main window close requested -> save state, hide to tray");
-                        if let (Ok(pos), Ok(size)) =
-                            (window.outer_position(), window.outer_size())
+                        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size())
                         {
                             save_position(pos.x, pos.y, size.width, size.height);
                         }
@@ -348,9 +357,7 @@ pub fn run() {
                 }
                 tauri::WindowEvent::Destroyed => {
                     // 窗口销毁是最后一次保存机会（正常退出/被回收）
-                    if let (Ok(pos), Ok(size)) =
-                        (window.outer_position(), window.outer_size())
-                    {
+                    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
                         save_position(pos.x, pos.y, size.width, size.height);
                     }
                 }
@@ -362,7 +369,10 @@ pub fn run() {
     match builder.run(tauri::generate_context!()) {
         Ok(()) => log("=== run() returned (application exited normally) ==="),
         Err(e) => {
-            log(&format!("FATAL: tauri application failed to start/run: {}", e));
+            log(&format!(
+                "FATAL: tauri application failed to start/run: {}",
+                e
+            ));
             #[cfg(target_os = "windows")]
             wv2::msgbox(
                 "MinCal 启动失败",
@@ -397,9 +407,10 @@ fn position_near_tray(window: &WebviewWindow) {
     if let Some(monitor) = window.current_monitor().ok().flatten() {
         let screen = monitor.size();
         let scale = monitor.scale_factor();
-        let win = window
-            .outer_size()
-            .unwrap_or(tauri::PhysicalSize { width: 360, height: 480 });
+        let win = window.outer_size().unwrap_or(tauri::PhysicalSize {
+            width: 360,
+            height: 480,
+        });
 
         let x = (screen.width as f64 / scale) as i32 - (win.width as i32) - 16;
         let y = (screen.height as f64 / scale) as i32 - (win.height as i32) - 60;

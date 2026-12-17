@@ -17,7 +17,10 @@ use std::path::PathBuf;
 use tauri::Manager;
 
 fn credentials_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|dir| dir.join("credentials.json"))
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("credentials.json"))
 }
 
 fn read_file(path: &PathBuf) -> HashMap<String, String> {
@@ -40,7 +43,11 @@ fn write_atomic(path: &PathBuf, data: &HashMap<String, String>) -> std::io::Resu
 }
 
 #[tauri::command]
-fn secure_store(app: tauri::AppHandle, op: String, payload: Option<HashMap<String, String>>) -> Result<HashMap<String, String>, String> {
+fn secure_store(
+    app: tauri::AppHandle,
+    op: String,
+    payload: Option<HashMap<String, String>>,
+) -> Result<HashMap<String, String>, String> {
     let path = credentials_path(&app).ok_or("无法定位应用配置目录")?;
     match op.as_str() {
         "load" => Ok(read_file(&path)),
@@ -57,13 +64,11 @@ fn secure_store(app: tauri::AppHandle, op: String, payload: Option<HashMap<Strin
             write_atomic(&path, &data).map_err(|e| format!("写入凭据文件失败: {}", e))?;
             Ok(data)
         }
-        "clear" => {
-            match fs::remove_file(&path) {
-                Ok(()) => Ok(HashMap::new()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
-                Err(e) => Err(format!("删除凭据文件失败: {}", e)),
-            }
-        }
+        "clear" => match fs::remove_file(&path) {
+            Ok(()) => Ok(HashMap::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(format!("删除凭据文件失败: {}", e)),
+        },
         other => Err(format!("未知的 secure_store 操作: {}", other)),
     }
 }

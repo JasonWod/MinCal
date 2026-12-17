@@ -1,0 +1,45 @@
+name: Rust CI
+
+# US-005 D04：window_state 等 Rust 逻辑的质量门禁。
+# 只跑 fmt/test/clippy，不做完整 Tauri 打包（那是 build-windows.yml 的职责）。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "client/src-tauri/**"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths:
+      - "client/src-tauri/**"
+      - ".github/workflows/rust.yml"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: client/src-tauri
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+
+      - name: Check formatting (cargo fmt --check)
+        run: cargo fmt --check
+
+      - name: Run tests (cargo test)
+        run: cargo test
+
+      - name: Lint (cargo clippy, warnings are errors)
+        run: cargo clippy -- -D warnings
