@@ -11,6 +11,7 @@ import {
 } from "../lib/localStore";
 import * as api from "../lib/api";
 import { syncExecutor } from "../sync/syncExecutor";
+import * as outbox from "../sync/outbox";
 import { syncIdentityQuery } from "../lib/workspace";
 
 // Local-first event store.
@@ -40,6 +41,8 @@ interface EventStore {
   pendingCount: number;
   syncError: string | null;
   conflicts: SyncConflict[];
+  /** outbox 超上限被丢弃的累计条数（US-009，供 UI 提示用户） */
+  droppedCount: number;
   lastSyncAt: number | null;
   version: number;
   initialized: boolean;
@@ -94,6 +97,7 @@ export const useEventStore = create<EventStore>((set, get) => {
     pendingCount: 0,
     syncError: null,
     conflicts: [],
+    droppedCount: outbox.getDroppedCount(),
     lastSyncAt: null,
     version: 0,
     initialized: false,
@@ -109,6 +113,8 @@ export const useEventStore = create<EventStore>((set, get) => {
         console.warn("local store load failed, starting empty", e);
         set({ events: [] });
       }
+      // 恢复持久 outbox 状态（US-009）：重启后被丢弃的计数仍然可见。
+      set({ droppedCount: outbox.getDroppedCount() });
       set({ initialized: true });
       // 2) If a server is already configured and we hold a token, go online.
       const token = api.getToken();
@@ -167,6 +173,9 @@ export const useEventStore = create<EventStore>((set, get) => {
         };
         await putLocalEvent(event);
         get().addEvent(event);
+        // US-009：持久 outbox 入队（离线也记录，重启后可恢复未同步操作）。
+        outbox.appendOutbox("create", { ...data, id: event.id });
+        set({ droppedCount: outbox.getDroppedCount() });
         if (get().syncEnabled) get().pushLocalChange("create", { ...data, id: event.id });
       }),
 
@@ -183,6 +192,8 @@ export const useEventStore = create<EventStore>((set, get) => {
         };
         await putLocalEvent(updated);
         get().updateEvent(updated);
+        outbox.appendOutbox("update", { ...data, id, version: existing.version });
+        set({ droppedCount: outbox.getDroppedCount() });
         if (get().syncEnabled) get().pushLocalChange("update", { ...data, id, version: existing.version });
       }),
 
@@ -193,17 +204,45 @@ export const useEventStore = create<EventStore>((set, get) => {
         if (!isOwnerOf(existing, get().selfId)) throw new Error("仅创建者可以删除日程");
         await deleteLocalEvent(id);
         get().deleteEvent(id);
+        // US-009：本地删除产生 tombstone（{op:'delete', deleted:true}），
+        // 重连推送后若服务器仍持有该事件，经 localRestore 以服务器为准恢复。
+        outbox.appendOutbox("delete", { id });
+        set({ droppedCount: outbox.getDroppedCount() });
         if (get().syncEnabled) get().pushLocalChange("delete", { id });
       }),
 
     localRestore: (id, data) =>
       syncExecutor.enqueue(async () => {
+        // 服务器已接管该事件：清除本地删除 tombstone（US-009）。
+        outbox.clearTombstone(id);
+        const now = new Date().toISOString();
         const existing = get().events.find((e) => e.id === id);
-        if (!existing) return;
+        if (!existing) {
+          // tombstone 恢复场景：本地已删但服务器仍有该事件，按服务器数据重建。
+          const restored: EventItem = {
+            id,
+            owner_id: (data.owner_id as string) || get().selfId,
+            owner_display_name: data.owner_display_name as string | undefined,
+            title: (data.title as string) || "新事件",
+            description: data.description as string | undefined,
+            start_time: data.start_time as string,
+            end_time: data.end_time as string,
+            location: data.location as string | undefined,
+            color: data.color as string | undefined,
+            visibility: (data.visibility as EventItem["visibility"]) || "busy",
+            all_day: (data.all_day as boolean) || false,
+            created_at: (data.created_at as string) || now,
+            updated_at: now,
+            version: (data.version as number) ?? 1,
+          };
+          await putLocalEvent(restored);
+          get().addEvent(restored);
+          return;
+        }
         const restored: EventItem = {
           ...existing,
           ...(data as Partial<EventItem>),
-          updated_at: new Date().toISOString(),
+          updated_at: now,
         };
         await putLocalEvent(restored);
         get().updateEvent(restored);
@@ -421,6 +460,14 @@ async function flushPending() {
           id: String(change.data.id),
           server_version: result.server_version ?? 0,
         };
+        // US-009：冲突写入持久冲突表（本地快照 + 服务器版本 + 时间戳）。
+        outbox.recordConflict({
+          id: conflict.id,
+          op: change.op,
+          localSnapshot: change.data,
+          serverSnapshot: { version: result.server_version },
+          at: Date.now(),
+        });
         const existing = useEventStore.getState().conflicts;
         useEventStore.setState({
           conflicts: [...existing.filter((c) => c.id !== conflict.id), conflict],
@@ -452,6 +499,8 @@ async function flushPending() {
       }
       savePending(changes);
       useEventStore.setState({ pendingCount: changes.length });
+      // US-009：推送成功后从持久 outbox 出队（失败保留，按现有重试策略处理）。
+      outbox.removeOutboxEntry(String(change.data.id), change.op);
     }
   })();
   try { await flushing; } finally { flushing = null; }

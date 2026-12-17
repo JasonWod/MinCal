@@ -48,6 +48,7 @@ beforeEach(() => {
     version: 0,
     pendingCount: 0,
     syncError: null,
+    droppedCount: 0,
     lastSyncAt: null,
     initialized: true,
   });
