@@ -36,9 +36,12 @@ from app.auth.tokens import (
     verify_password,
 )
 from app.auth.password_policy import RATE_LIMIT_MESSAGE, login_guard
-from app.auth.schemas import LoginRequest, RefreshRequest, TokenPair, UserCreate, UserOut
+from app.auth.schemas import LoginRequest, RefreshRequest, TokenPair, UserCreate, UserOut, UserUpdate
 from app.db.models import User
+from app.db.policy import has_shared_events
 from app.db.session import get_db
+from app.sync.router import broadcast_profile_change
+from app.users.profile import display_name
 
 router = APIRouter(tags=["auth"])
 logger = logging.getLogger("mincal.auth")
@@ -68,7 +71,8 @@ async def register(data: UserCreate, response: Response, db: AsyncSession = Depe
         username=data.username,
         password_hash=password_hash,
         salt=extract_salt(password_hash),
-        display_name=data.display_name,
+        display_name=display_name(data.username, data.display_name),
+        color=data.color.upper(),
         email=data.email,
         timezone=data.timezone,
     )
@@ -87,14 +91,7 @@ async def register(data: UserCreate, response: Response, db: AsyncSession = Depe
         create_access_token(user.id, user.username, 1, family_id=str(family_id)),
         generate_csrf_token(),
     )
-    return UserOut(
-        id=str(user.id),
-        username=user.username,
-        display_name=user.display_name,
-        email=user.email,
-        timezone=user.timezone,
-        color=user.color,
-    )
+    return UserOut.from_user(user)
 
 
 @router.post("/login", response_model=TokenPair)
@@ -139,6 +136,7 @@ async def login(
     return TokenPair(
         access_token=access_jwt,
         refresh_token=refresh_jwt,
+        display_name=display_name(user.username, getattr(user, "display_name", None)),
     )
 
 
@@ -234,16 +232,28 @@ async def refresh(data: RefreshRequest, request: Request, db: AsyncSession = Dep
     return TokenPair(
         access_token=create_access_token(user.id, user.username, tv),
         refresh_token=new_jwt,
+        display_name=display_name(user.username, user.display_name),
     )
 
 
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user)):
-    return UserOut(
-        id=str(user.id),
-        username=user.username,
-        display_name=user.display_name,
-        email=user.email,
-        timezone=user.timezone,
-        color=user.color,
-    )
+    return UserOut.from_user(user)
+
+
+@router.patch("/me", response_model=UserOut)
+async def update_me(
+    data: UserUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    fields = data.model_fields_set
+    name = display_name(user.username, data.display_name) if "display_name" in fields else user.display_name
+    color = data.color.upper() if "color" in fields else user.color
+    if name != user.display_name or color != user.color:
+        user.display_name = name
+        user.color = color
+        shared = await db.scalar(select(has_shared_events(user.id)))
+        await db.commit()
+        await broadcast_profile_change(user.id, shared)
+    return UserOut.from_user(user)

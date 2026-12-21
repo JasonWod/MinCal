@@ -1,12 +1,15 @@
 import { AppearancePanel } from "./AppearancePanel";
 import { UpdateSettings } from "./DesktopUpdate";
-import { EVENT_COLORS } from "../lib/eventColors";
+import { EVENT_COLORS, eventColor } from "../lib/eventColors";
 import { ColorSwatch } from "./ColorSwatch";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { readOutbox } from "../sync/outbox";
+import { LOCAL_SCOPE } from "../lib/localStore";
 import { useEventStore } from "../stores/eventStore";
 import { ConflictDialog } from "./ConflictDialog";
 import { useDialog } from "../hooks/useDialog";
 import * as api from "../lib/api";
+import { displayNameFor, isPlaceholderName, registrationDisplayName } from "../lib/identity";
 import { getDeviceLabel, setDeviceLabel, getWorkspaceId } from "../lib/workspace";
 import { probeServer, describeAuthError, type ProbeReport } from "../lib/diagnostics";
 import { Globe, Clock, Palette, X, Unplug, Cable, MonitorSmartphone, Zap } from "lucide-react";
@@ -19,14 +22,25 @@ export function Settings({ onClose, initialSection = "profile" }: {
   const { localUser, currentUser, syncEnabled, syncStatus, syncError, pendingCount, conflicts, setLocalPrefs, setUser } = useEventStore();
   const [showConflicts, setShowConflicts] = useState(false);
 
-  // Local identity fields
-  const [displayName, setDisplayName] = useState(localUser.display_name);
+  // Keep a draft only while editing. A profile refreshed by sync is immediately
+  // visible unless it would overwrite text the user is still typing.
+  const profileName = currentUser ? displayNameFor(currentUser) : localUser.display_name;
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const displayName = nameDraft ?? profileName;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const [color, setColor] = useState(localUser.color);
+  const profileColor = eventColor(currentUser?.color ?? localUser.color).toUpperCase();
+  const [colorDraft, setColor] = useState<string | null>(null);
+  const color = colorDraft ?? profileColor;
+  const [localCount, setLocalCount] = useState(0);
+  const [transferMessage, setTransferMessage] = useState("");
 
   // Optional server / sync fields
   const [server, setServer] = useState(api.getServer());
   const [username, setUsername] = useState("");
+  const [registrationDraft, setRegistrationDraft] = useState<string | null>(null);
+  const registrationName = registrationDraft ?? (
+    nameDraft === null ? registrationDisplayName(localUser, "") : isPlaceholderName(nameDraft) ? "" : nameDraft
+  );
   const [password, setPassword] = useState("");
   const [section, setSection] = useState<"profile" | "sync" | "workspace" | "appearance">(initialSection);
   // US-007：工作区身份（本机偏好，不进同步队列）
@@ -44,24 +58,74 @@ export function Settings({ onClose, initialSection = "profile" }: {
   const [message, setMessage] = useState("");
   const [discardRequested, setDiscardRequested] = useState(false);
   const [disconnectRequested, setDisconnectRequested] = useState(false);
-  const savedPrefs = useRef(JSON.stringify([displayName, color]));
+  useEffect(() => {
+    if (!currentUser || loading || section !== "sync") return;
+    let cancelled = false;
+    void readOutbox(LOCAL_SCOPE).then(({ events }) => {
+      if (!cancelled) setLocalCount([...events.values()].filter(e => !e.deleted && e.owner_id === LOCAL_SCOPE).length);
+    }).catch(() => { if (!cancelled) setError("无法读取本机日程，请检查本机存储。"); });
+    return () => { cancelled = true; };
+  }, [currentUser?.id, section, loading]);
   const savedConnection = useRef(JSON.stringify([server, username, password]));
   const requestClose = () => {
     if (loading) return;
     if (discardRequested) { setDiscardRequested(false); return; }
-    if (JSON.stringify([displayName, color]) !== savedPrefs.current || JSON.stringify([server, username, password]) !== savedConnection.current) { setDiscardRequested(true); return; }
+    if (displayName !== profileName || color !== profileColor || registrationDraft !== null ||
+        JSON.stringify([server, username, password]) !== savedConnection.current) {
+      setDiscardRequested(true);
+      return;
+    }
     onClose();
   };
   const dialogRef = useDialog(requestClose);
-  const savePrefs = () => {
+  const savePrefs = async () => {
+    if (loading) return;
     setMessage("");
     setProfileError("");
+    const name = isPlaceholderName(displayName) ? currentUser?.username || "我" : displayName.trim();
+    if (currentUser && (name !== profileName || color !== profileColor)) {
+      const account = currentUser.id;
+      const origin = api.getServer();
+      setLoading(true);
+      try {
+        const updated = await api.auth.updateProfile({
+          ...(name !== profileName && { display_name: name }),
+          ...(color !== profileColor && { color }),
+        });
+        const state = useEventStore.getState();
+        if (state.sessionChanged || state.currentUser?.id !== account || updated.id !== account || api.getServer() !== origin) {
+          setProfileError("账号已切换，请重新打开设置。");
+          return;
+        }
+        setUser(updated);
+      } catch (cause) {
+        const reason = String(cause);
+        setProfileError(/API (404|405)/.test(reason)
+          ? "请先将服务端升级到 v0.4.1 或更高版本，再保存个人信息。"
+          : reason.includes("登录已失效") ? "登录已失效，请重新登录后修改个人信息。"
+          : "个人信息未保存。输入已保留，请检查网络后重试。");
+        return;
+      } finally {
+        setLoading(false);
+      }
+    }
     try {
-      setLocalPrefs({ display_name: displayName.trim() || "本地用户", timezone, color });
-      savedPrefs.current = JSON.stringify([displayName.trim() || "本地用户", color]);
-      setDisplayName(displayName.trim() || "本地用户");
+      setLocalPrefs(currentUser ? { timezone } : { display_name: name, timezone, color });
+      setNameDraft(null);
+      setColor(null);
       setMessage("个人信息已保存");
-    } catch { setProfileError("保存失败，请检查设备存储空间"); }
+    } catch { setProfileError("本机偏好保存失败，请检查设备存储空间"); }
+  };
+
+  const transfer = async () => {
+    setError("");
+    setTransferMessage("");
+    try {
+      const count = await useEventStore.getState().importLocalEvents();
+      if (count) setTransferMessage("已将 " + count + " 项本机日程迁入当前账号。");
+    } catch {
+      setError("未能迁入本机日程，原数据已保留，请重试。");
+    }
   };
 
   const handleConnect = async () => {
@@ -74,23 +138,35 @@ export function Settings({ onClose, initialSection = "profile" }: {
     try { const url = new URL(server.trim()); if (!["http:", "https:"].includes(url.protocol)) throw new Error(); }
     catch { setError("请输入以 http:// 或 https:// 开头的服务器地址"); setLoading(false); return; }
     if (!username.trim() || !password) { setError("请填写用户名和密码"); setLoading(false); return; }
+    const login = isRegister ? username.trim() : username;
     const previousServer = api.getServer();
     api.setServer(server.trim());
+    let registeredId: string | undefined;
     try {
       if (isRegister) {
-        await api.auth.register({
-          username,
+        const registered = await api.auth.register({
+          username: login,
+          color,
           password,
-          display_name: displayName || username,
+          display_name: isPlaceholderName(registrationName) ? login : registrationName.trim(),
         });
+        registeredId = registered.id;
         setIsRegister(false);
       }
-      const tokens = await api.auth.login({ username, password });
+      const tokens = await api.auth.login({ username: login, password });
       await api.setToken(tokens.access_token);
       const user = await api.auth.me();
       setUser(user); // flips syncEnabled -> true
+      setNameDraft(null);
+      setColor(null);
+      setRegistrationDraft(null);
+      setMessage("");
+      setProfileError("");
+      setUsername("");
+      setPassword("");
+      savedConnection.current = JSON.stringify([server, "", ""]);
+      if (registeredId && registeredId === user.id) await transfer();
       await useEventStore.getState().syncNow();
-      savedConnection.current = JSON.stringify([server, username, password]);
     } catch (err: any) {
       await api.clearToken();
       api.setServer(previousServer);
@@ -115,11 +191,19 @@ export function Settings({ onClose, initialSection = "profile" }: {
   const handleDisconnect = async () => {
     if (pendingCount && !disconnectRequested) { setDisconnectRequested(true); return; }
     setDisconnectRequested(false);
+    setIsRegister(false);
+    setTransferMessage("");
+    setLocalCount(0);
     setLoading(true);
     try { await useEventStore.getState().disconnect(); }
     finally { setLoading(false); }
     setUsername("");
     setPassword("");
+    setNameDraft(null);
+    setColor(null);
+    setRegistrationDraft(null);
+    setMessage("");
+    setProfileError("");
     setError("");
     savedConnection.current = JSON.stringify([server, "", ""]);
   };
@@ -168,20 +252,26 @@ export function Settings({ onClose, initialSection = "profile" }: {
             ))}
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
-          {/* 1. Local identity */}
+          {/* 1. Identity and local preferences */}
           <div hidden={section !== "profile"}>
             <div className="text-xs font-medium mb-2" style={{ color: "var(--text-secondary)" }}>
-              我的信息
+              {currentUser ? `账号 · ${currentUser.username}` : "我的信息"}
             </div>
             <label className="text-xs text-text-2 mb-1 block">显示名称</label>
             <input
               type="text"
               aria-label="显示名称"
               value={displayName}
-              onChange={(e) => { setDisplayName(e.target.value); setMessage(""); setProfileError(""); }}
+              disabled={loading}
+              maxLength={128}
+              placeholder={currentUser?.username ?? "输入姓名"}
+              onChange={(e) => { setNameDraft(e.target.value); setMessage(""); setProfileError(""); }}
               className="w-full px-3 py-2 rounded-lg text-xs border outline-none mb-2"
               style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
             />
+            <p className="text-xs text-text-2 mb-3">
+              {currentUser ? "保存后，本机和同事可见的日程都会更新署名。留空可恢复用户名。" : "用于本机日程。登录后会显示账号的姓名。"}
+            </p>
             <label className="text-xs text-text-2 mb-1 flex items-center gap-1">
               <Clock size={12} /> 时区
             </label>
@@ -198,16 +288,21 @@ export function Settings({ onClose, initialSection = "profile" }: {
                   color={c}
                   label={`个人颜色 ${c}`}
                   selected={color === c}
+                  disabled={loading}
                   onClick={() => { setColor(c); setMessage(""); setProfileError(""); }}
                 />
               ))}
             </div>
+            <p className="text-xs text-text-2 mb-3">
+              {currentUser ? "账号颜色会同步到所有设备，同事也能在已有日程和忙碌时段看到。" : "新建日程和注册云账号时使用此颜色。"}
+            </p>
             <button
               className="w-full py-2 rounded-lg text-xs font-medium text-white pressable"
               style={{ background: "var(--accent)" }}
               onClick={savePrefs}
+              disabled={loading}
             >
-              保存信息
+              {loading ? "处理中…" : "保存信息"}
             </button>
             {message && <p role="status" className="text-xs mt-2">{message}</p>}
             {profileError && <p role="alert" className="text-xs mt-2 text-[color:var(--danger)]">{profileError}</p>}
@@ -219,7 +314,7 @@ export function Settings({ onClose, initialSection = "profile" }: {
             <div className="flex items-center gap-1.5 mb-1">
               <Globe size={12} style={{ color: "var(--text-secondary)" }} />
               <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-                同步（可选）
+                团队云同步
               </span>
             </div>
 
@@ -231,8 +326,8 @@ export function Settings({ onClose, initialSection = "profile" }: {
               }}
             >
               {connected
-                ? `${currentUser!.display_name} · ${syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "conflict" ? "有冲突" : "同步异常"} @ ${api.getServer()}`
-                : syncEnabled ? "同步未连接，请检查网络或重新登录" : "单机模式 — 日程仅保存在此设备，无需联网"}
+                ? `${profileName} · ${syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "conflict" ? "有冲突" : "同步异常"}`
+                : syncEnabled ? "同步未连接，请检查网络或重新登录" : "连接团队服务器后，可与同事共享日程。"}
             </div>
 
             <label className="text-xs text-text-2 mb-1 block">服务器地址</label>
@@ -332,27 +427,64 @@ export function Settings({ onClose, initialSection = "profile" }: {
                 )}
               </div>
             )}
-            <input
-              type="text"
-              disabled={connected || loading}
-              aria-label="用户名"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg text-xs border outline-none mb-2"
-              style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
-              placeholder="用户名"
-            />
-            <input
-              type="password"
-              disabled={connected || loading}
-              aria-label="密码"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg text-xs border outline-none mb-2"
-              style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
-              placeholder="密码"
-            />
+            {connected ? (
+              <p className="text-xs text-text-2 break-all mb-2">登录账号 · {currentUser.username}</p>
+            ) : (<>
+              <input
+                type="text"
+                disabled={loading}
+                aria-label="用户名"
+                maxLength={64}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg text-xs border outline-none mb-2"
+                style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
+                placeholder="用户名"
+              />
+              {isRegister && <label className="block text-xs text-text-2 mb-2">
+                显示名称（可选）
+                <input
+                  aria-label="注册显示名称"
+                  type="text"
+                  maxLength={128}
+                  disabled={loading}
+                  value={registrationName}
+                  onChange={e => setRegistrationDraft(e.target.value)}
+                  placeholder={username.trim() || "默认使用用户名"}
+                  className="w-full px-3 py-2 rounded-lg text-xs border outline-none mt-1 mb-1"
+                  style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
+                />
+                <span className="block break-all">同事看到的姓名为{isPlaceholderName(registrationName) ? username.trim() || "你的用户名" : registrationName.trim()}，注册后可修改。</span>
+              </label>}
+              {isRegister && <>
+                <div className="flex flex-wrap gap-2 items-center mb-2 text-xs text-text-2">
+                  账号颜色
+                  {COLORS.map(c => <ColorSwatch key={c} color={c} label={"账号颜色 " + c}
+                    disabled={loading} selected={color === c} onClick={() => setColor(c)} />)}
+                </div>
+                <p className="text-xs text-text-2 mb-2">注册后，本机日程将自动迁入新账号。公开日程对团队可见，忙碌只显示时段和身份，私有仅自己可见。</p>
+              </>}
+              <input
+                type="password"
+                disabled={loading}
+                aria-label="密码"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg text-xs border outline-none mb-2"
+                style={{ background: "var(--bg-tertiary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
+                placeholder="密码"
+              />
+            </>)}
 
+            {connected && transferMessage && <p role="status" className="text-xs mb-2">{transferMessage}</p>}
+            {connected && localCount > 0 && <div className="text-xs text-text-2 mb-2">
+              迁入后，团队将按原可见性看到公开日程和忙碌时段，私有日程仅自己可见。
+              <button className="w-full py-2 underline pressable" disabled={loading} onClick={async () => {
+                setLoading(true);
+                try { await transfer(); await useEventStore.getState().syncNow(); }
+                finally { setLoading(false); }
+              }}>将 {localCount} 项本机日程迁入 {currentUser.username}</button>
+            </div>}
             {syncStatus === "conflict" && <p role="alert" className="text-xs text-[color:var(--warning)] mb-2">
               有 {conflicts.length} 个日程与服务器版本冲突
               <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
@@ -373,6 +505,7 @@ export function Settings({ onClose, initialSection = "profile" }: {
                 className="w-full py-2 rounded-lg text-xs pressable mb-1"
                 style={{ color: "var(--danger)", border: "1px solid var(--border)" }}
                 onClick={handleDisconnect}
+                disabled={loading}
               >
                 <Unplug size={12} className="inline mr-1" /> {disconnectRequested ? "确认断开同步" : "断开同步"}
               </button>
@@ -395,6 +528,7 @@ export function Settings({ onClose, initialSection = "profile" }: {
                   className="w-full py-1.5 text-xs pressable"
                   style={{ color: "var(--text-tertiary)" }}
                   onClick={() => setIsRegister(!isRegister)}
+                  disabled={loading}
                 >
                   {isRegister ? "已有账号？切换登录" : "新用户？切换注册"}
                 </button>

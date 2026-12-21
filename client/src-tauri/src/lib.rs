@@ -291,6 +291,9 @@ pub fn run() {
             let menu = Menu::with_items(app, &items)?;
 
             log("setup: building system tray...");
+            // Windows 在双击通知后还会发送一次左键释放，不能让它重新弹出小窗。
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let double_clicked = AtomicBool::new(false);
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -304,17 +307,26 @@ pub fn run() {
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
+                .on_tray_icon_event(move |tray, event| match event {
+                    TrayIconEvent::DoubleClick {
                         button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
+                        ..
+                    } => {
+                        double_clicked.store(true, Ordering::Relaxed);
+                        show_main(tray.app_handle());
+                    }
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state,
                         position,
                         ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        toggle_tray(app, Some(position));
+                    } => {
+                        let was_double = double_clicked.swap(false, Ordering::Relaxed);
+                        if button_state == MouseButtonState::Up && !was_double {
+                            toggle_tray(tray.app_handle(), Some(position));
+                        }
                     }
+                    _ => {}
                 });
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);

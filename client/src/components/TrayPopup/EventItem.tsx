@@ -15,7 +15,7 @@ export function EventItem({
 }: {
   event: EventItemType;
   isToday: boolean;
-  onEdit?: (event: EventItemType) => void;
+  onEdit?: (event: EventItemType, clicks?: number) => void;
   onMenu?: (event: EventItemType, e: MouseEvent) => void;
 }) {
   const selfId = useEventStore((s) => s.selfId);
@@ -24,7 +24,7 @@ export function EventItem({
   const color = event.color || "blue";
   const barColor = eventColor(color);
 
-  // 只有“别人的 busy 事件”才涂灰并隐去标题；自己的始终显示真实标题。
+  // 只有“别人的 busy 事件”才隐去标题；自己的始终显示真实标题。
   const isBusy = isOtherBusy(event, selfId);
   // 别人的私有事件不展示；自己的私有事件照常展示（带锁标记）。
   const isOwn = event.owner_id === selfId;
@@ -38,10 +38,10 @@ export function EventItem({
     <div
       role="button"
       tabIndex={0}
-      aria-label={`事件 ${isBusy ? "忙碌" : event.title}`}
+      aria-label={`事件 ${isBusy ? "忙碌" : event.title}${event.owner_display_name ? " · " + event.owner_display_name : ""}`}
       className="tray-event flex items-center gap-2 px-2 py-2 rounded-lg pressable"
       style={{ background: isBusy ? "var(--bg-tertiary)" : undefined }}
-      onClick={() => onEdit?.(event)}
+      onClick={e => e.detail ? onEdit?.(event, e.detail) : onEdit?.(event)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -58,7 +58,7 @@ export function EventItem({
       {/* Color bar */}
       <div
         className="event-bar h-6"
-        style={{ background: isBusy ? "var(--text-tertiary)" : barColor }}
+        style={{ background: event.owner_color ? eventColor(event.owner_color) : isBusy ? "var(--text-tertiary)" : barColor }}
       />
 
       {/* Time */}
@@ -88,15 +88,14 @@ export function EventItem({
             <Lock size={10} className="inline ml-1" style={{ color: "var(--text-tertiary)" }} />
           )}
         </span>
-        {event.owner_display_name && !isOwn && (
-          <span className="text-xs truncate block" style={{ color: "var(--text-tertiary)" }}>
-            {event.owner_display_name}
-          </span>
-        )}
-        {event.location && !isBusy && (
-          <span className="text-xs truncate block" style={{ color: "var(--text-tertiary)" }}>
-            {event.location}
-          </span>
+        {(event.owner_display_name || (event.location && !isBusy)) && (
+          <div className="text-xs flex gap-1" style={{ color: "var(--text-tertiary)" }}>
+            {event.owner_display_name && <span className="truncate" title={event.owner_display_name}>{event.owner_display_name}</span>}
+            {event.location && !isBusy && <>
+              {event.owner_display_name && <span aria-hidden>·</span>}
+              <span className="truncate">{event.location}</span>
+            </>}
+          </div>
         )}
       </div>
     </div>

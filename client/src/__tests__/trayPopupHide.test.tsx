@@ -28,6 +28,19 @@ beforeEach(() => {
 });
 
 describe("托盘小窗：窗口自身要能收起（回归：只能靠再点托盘图标）", () => {
+  it("双击日期或空白处打开日历，按钮和编辑中的草稿不受影响", async () => {
+    const { container } = render(<TrayPopup />);
+    fireEvent.doubleClick(container.querySelector(".tray-date b")!);
+    await Promise.resolve();
+    expect(tauri.showMain).toHaveBeenCalledTimes(1);
+    expect(tauri.hide).toHaveBeenCalledTimes(1);
+    fireEvent.doubleClick(screen.getAllByText("暂无安排")[0]);
+    fireEvent.doubleClick(screen.getByRole("button", { name: "后一天" }));
+    fireEvent.click(screen.getByRole("button", { name: "快速新建日程" }));
+    fireEvent.doubleClick(container.querySelector(".tray-date")!);
+    expect(tauri.showMain).toHaveBeenCalledTimes(2);
+  });
+
   it("头部提供「隐藏小窗」图标", () => {
     render(<TrayPopup />);
     expect(screen.getByRole("button", { name: "隐藏小窗" })).toBeTruthy();

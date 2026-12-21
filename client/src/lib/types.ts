@@ -11,6 +11,7 @@ export interface EventItem {
   id: string;
   owner_id: string;
   owner_display_name?: string;
+  owner_color?: string;
   title: string;
   description?: string;
   start_time: string;
@@ -48,6 +49,10 @@ export interface EventUpdate extends Partial<EventCreate> {
 export interface SyncResult {
   events: EventItem[];
   version: number;
+  /** 旧服务端不返回资料。新服务端也在空增量中附上可见日程的当前署名。 */
+  current_user?: User;
+  owner_names?: Record<string, string>;
+  owner_colors?: Record<string, string>;
 }
 
 export interface PushResult {

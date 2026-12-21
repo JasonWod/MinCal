@@ -94,7 +94,7 @@ async function read(scope: string): Promise<Workspace> {
 export const WORKSPACE_CHANGE = "mincal_workspace_changed";
 
 /** 只广播工作区和修订号，不向其他窗口复制日程内容。 */
-function notify({ scope, revision }: Workspace) {
+function notify({ scope, revision }: Pick<Workspace, "scope" | "revision">) {
   try { localStorage.setItem(WORKSPACE_CHANGE, JSON.stringify({ scope, revision })); }
   catch { /* 焦点恢复时也会重新读库 */ }
 }
@@ -108,16 +108,19 @@ export function readOutbox(scope: string): Promise<Workspace> {
  * change 可被重复执行，必须同步、无副作用，记录仅允许替换，禁止原地修改。
  */
 export function changeOutbox(
-  scope: string, change: (draft: Workspace) => void,
-  publish: (workspace: Workspace) => void
+  scope: string, change: (draft: Workspace, source?: Map<string, EventItem>) => void,
+  publish: (workspace: Workspace) => void,
+  transferActive?: () => boolean
 ): Promise<void> {
   return syncExecutor.enqueue(async () => {
     for (let attempt = 0; attempt < 8; attempt++) {
+      const source = transferActive ? await read(LOCAL_SCOPE) : undefined;
       const old = await read(scope);
       const draft = {
         ...old, events: new Map(old.events), pending: [...old.pending], conflicts: [...old.conflicts],
       };
-      change(draft);
+      const remaining = source && new Map(source.events);
+      change(draft, remaining);
       const updates = Array.from(draft.events.values()).filter((e) => old.events.get(e.id) !== e);
       const removals = Array.from(old.events.keys()).filter((id) => !draft.events.has(id));
       const body = encode(draft);
@@ -125,7 +128,12 @@ export function changeOutbox(
         publish(old);
         return;
       }
-      if (await commitWorkspace(scope, old.revision, body, updates, removals)) {
+      const transfer = transferActive && source ? {
+        revision: source.revision, active: transferActive,
+        ids: Array.from(source.events.keys()).filter(id => !remaining!.has(id)),
+      } : undefined;
+      if (await commitWorkspace(scope, old.revision, body, updates, removals, transfer)) {
+        if (transfer) notify({ scope: LOCAL_SCOPE, revision: transfer.revision + 1 });
         draft.revision++;
         cache = draft;
         publish(draft);

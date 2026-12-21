@@ -7,12 +7,13 @@ Init DB - create tables, migrate columns, and bootstrap default admin.
 import logging
 import secrets
 
-from sqlalchemy import Sequence, func, select, text
+from sqlalchemy import Sequence, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.tokens import extract_salt, hash_password
 from app.db.session import AsyncSessionLocal, engine
 from app.db.models import Base, User
+from app.users.profile import LOCAL_NAMES
 
 logger = logging.getLogger("mincal.db")
 EVENT_VERSIONS = Sequence("event_version_seq")
@@ -85,12 +86,25 @@ async def ensure_default_admin(db) -> User | None:
     return user
 
 
+async def repair_local_names(conn):
+    """Update only legacy placeholders. Existing events keep their edit versions."""
+    whitespace = " \t\n\r\v\f\u00a0\u3000"
+    name = func.btrim(func.coalesce(User.display_name, ""), whitespace)
+    username = func.btrim(User.username, whitespace)
+    await conn.execute(
+        update(User)
+        .where(name.in_(LOCAL_NAMES), username != "", User.display_name.is_distinct_from(username))
+        .values(display_name=username)
+    )
+
+
 async def init_db():
     """Create tables if not exist, then apply column migrations and seed admin."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         for stmt in _USER_MIGRATIONS + _AUTH_MIGRATIONS:
             await conn.execute(text(stmt))
+        await repair_local_names(conn)
         await conn.execute(text(
             "CREATE SEQUENCE IF NOT EXISTS event_version_seq START 1 INCREMENT 1 NO MAXVALUE"
         ))

@@ -106,11 +106,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 // --- Auth ---
 export const auth = {
-  register: (data: { username: string; password: string; display_name: string }) =>
+  register: (data: { username: string; password: string; display_name: string; color: string }) =>
     request<User>("POST", "/auth/register", data),
   login: (data: { username: string; password: string }) =>
     request<{ access_token: string; refresh_token: string }>("POST", "/auth/login", data),
   me: () => request<User>("GET", "/auth/me"),
+  updateProfile: (profile: { display_name?: string; color?: string }) =>
+    request<User>("PATCH", "/auth/me", profile),
 };
 
 // --- Events ---

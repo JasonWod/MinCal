@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ from sqlalchemy.orm import joinedload
 
 from app.auth.deps import get_current_user, resolve_access_user
 from app.auth.jwt import decode_token
+from app.auth.schemas import UserOut
 from app.authz import (
     InvalidError,
     lww_is_stale,
@@ -33,8 +34,9 @@ from app.authz import (
 )
 from app.db.init_db import EVENT_VERSIONS, lock_event_writes, next_version
 from app.db.models import Event, SyncCursor, User
-from app.db.policy import visible_to
+from app.db.policy import has_shared_events, visible_to
 from app.db.session import get_db
+from app.users.profile import display_name
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -67,7 +69,8 @@ def serialize_event(e: Event) -> dict:
     return {
         "id": str(e.id),
         "owner_id": str(e.owner_id),
-        "owner_display_name": e.owner.display_name,
+        "owner_color": e.owner.color,
+        "owner_display_name": display_name(e.owner.username, e.owner.display_name),
         "title": e.title,
         "description": e.description,
         "start_time": e.start_time.isoformat() if e.start_time else None,
@@ -99,6 +102,13 @@ async def _send_to_user(user_id, message: str) -> None:
             await ws.send_text(message)
         except Exception:
             unregister_socket(user_id, ws)
+
+
+async def broadcast_profile_change(owner_id, shared: bool) -> None:
+    # An invalidation only. Each recipient pulls their own visible names.
+    recipients = list(connected) if shared else [str(owner_id)]
+    for uid in recipients:
+        await _send_to_user(uid, '{"type":"sync_required"}')
 
 
 async def broadcast_change(event, change_type: str, actor_id: str) -> None:
@@ -137,6 +147,36 @@ def _coerce_dt(value, field: str) -> datetime:
     raise InvalidError(f"{field} 缺失或类型错误：{value!r}")
 
 
+async def _sync_response(db, user, events, version):
+    # Names are profile data. Even a pull with no event changes repairs stale
+    # signatures without rewriting events or invalidating offline edits.
+    rows = await db.execute(
+        select(User.id, User.username, User.display_name, User.color)
+        .where(or_(User.id == user.id, has_shared_events(User.id)))
+    )
+    names, colors = {}, {}
+    for uid, username, name, color in rows:
+        names[str(uid)] = display_name(username, name)
+        colors[str(uid)] = color
+    profile = UserOut.from_user(user)
+    profile.color = colors.get(profile.id, profile.color)
+    profile.display_name = names.get(profile.id, profile.display_name)
+    data = []
+    for event in events:
+        row = serialize_event(event)
+        # A tombstone must not disclose the current name of a former sharer.
+        row["owner_color"] = colors.get(row["owner_id"])
+        row["owner_display_name"] = names.get(row["owner_id"])
+        data.append(mask_event_dict(row, user.id))
+    return {
+        "events": data,
+        "version": version,
+        "current_user": profile.model_dump(),
+        "owner_names": names,
+        "owner_colors": colors,
+    }
+
+
 @router.post("/initial")
 async def initial_sync(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """全量同步：返回当前用户可见的所有事件与当前版本号。"""
@@ -153,10 +193,7 @@ async def initial_sync(db: AsyncSession = Depends(get_db), user: User = Depends(
         .order_by(Event.start_time)
     )
     rows = results.all()
-    return {
-        "events": [mask_event_dict(serialize_event(e), user.id) for e, _ in rows if e is not None],
-        "version": rows[0][1],
-    }
+    return await _sync_response(db, user, (e for e, _ in rows if e is not None), rows[0][1])
 
 
 def _title(data: dict) -> str:
@@ -379,6 +416,7 @@ async def pull_changes(
     events = results.scalars().all()
 
     new_version = events[-1].version if events else since
+    response = await _sync_response(db, user, events, new_version)
     if new_version != since:
         # Diagnostic only. A slower device must neither race the first INSERT
         # nor move the per-user high-water mark backwards.
@@ -390,10 +428,7 @@ async def pull_changes(
         ))
         await db.commit()
 
-    return {
-        "events": [mask_event_dict(serialize_event(e), user.id) for e in events],
-        "version": new_version,
-    }
+    return response
 
 
 @router.websocket("/ws")

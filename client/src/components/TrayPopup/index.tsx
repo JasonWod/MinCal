@@ -18,10 +18,10 @@ import type { EventItem } from "../../lib/types";
 
 export function TrayPopup() {
   const { events, selfId, conflicts } = useEventStore();
-  const [busyHint, setBusyHint] = useState(false);
+  const [busyHint, setBusyHint] = useState("");
   useEffect(() => {
     if (!busyHint) return;
-    const timer = window.setTimeout(() => setBusyHint(false), 2600);
+    const timer = window.setTimeout(() => setBusyHint(""), 2600);
     return () => clearTimeout(timer);
   }, [busyHint]);
   const [showQuickCreate, setShowQuickCreate] = useState(false);
@@ -81,8 +81,11 @@ export function TrayPopup() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const clickTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(clickTimer.current), []);
   const openEdit = (ev: EventItem) => {
-    if (isOtherBusy(ev, selfId)) { setBusyHint(true); return; }
+    if (isOtherBusy(ev, selfId)) { setBusyHint(`${ev.owner_display_name || "同事"}在此时段忙碌，详情已隐藏`); return; }
     setEditorTarget({ mode: "edit", event: ev });
   };
   const openMenuFor = (ev: EventItem, e: { clientX: number; clientY: number }) =>
@@ -112,11 +115,26 @@ export function TrayPopup() {
   const days = [baseDate, addDays(baseDate, 1), addDays(baseDate, 2)];
 
   return (
-    <main className="tray-shell">
+    <main className="tray-shell" onDoubleClick={e => {
+      if (overlayOpenRef.current || contextMenuIsOpen() ||
+          (e.target as Element).closest("button, input, select, textarea, a, [role=dialog], [role=menu]")) return;
+      clearTimeout(clickTimer.current);
+      void openMain();
+    }}>
       <header className="tray-head glass">
-        <div data-tauri-drag-region className="tray-date" title="拖动此处移动窗口">
-          <b data-tauri-drag-region>{format(baseDate, "M月d日")}</b>
-          <span data-tauri-drag-region>{format(baseDate, "EEE", { locale: zhCN })}</span>
+        <div className="tray-date" title="双击打开完整日历，拖动移动窗口"
+          onMouseDown={e => { dragStart.current = e.button === 0 ? { x: e.clientX, y: e.clientY } : null; }}
+          onMouseUp={() => { dragStart.current = null; }}
+          onMouseMove={e => {
+            const start = dragStart.current;
+            if (!start || e.buttons !== 1 || !("__TAURI_INTERNALS__" in window)) return;
+            if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return;
+            dragStart.current = null;
+            void import("@tauri-apps/api/window").then(m => m.getCurrentWindow().startDragging())
+              .catch(error => console.warn("无法移动小窗", error));
+          }}>
+          <b>{format(baseDate, "M月d日")}</b>
+          <span>{format(baseDate, "EEE", { locale: zhCN })}</span>
         </div>
         <button className="today-action" onClick={() => { followToday.current = true; setBaseDate(new Date()); }}>今天</button>
         <button className="icon-action" aria-label="前一天" onClick={() => goDay(-1)}><ChevronLeft size={17} /></button>
@@ -127,7 +145,7 @@ export function TrayPopup() {
       </header>
       <SyncAlert />
       <UpdateNotice />
-      {busyHint && <div className="calendar-hint" role="status">他人的日程仅显示忙碌状态</div>}
+      {busyHint && <div className="calendar-hint break-all" role="status">{busyHint}</div>}
       <div className="tray-list">
         {showQuickCreate && <QuickCreate date={baseDate}
           onDateChange={date => { followToday.current = false; setBaseDate(date); }}
@@ -150,7 +168,13 @@ export function TrayPopup() {
                     key={e.id}
                     event={e}
                     isToday={isSameDay(parseISO(e.start_time), new Date())}
-                    onEdit={openEdit}
+                    onEdit={(item, clicks) => {
+                      clearTimeout(clickTimer.current);
+                      if (!clicks) openEdit(item);
+                      else if (clicks === 1) clickTimer.current = window.setTimeout(() => {
+                        if (!overlayOpenRef.current && !contextMenuIsOpen()) openEdit(item);
+                      }, 350);
+                    }}
                     onMenu={openMenuFor}
                   />
                 ))

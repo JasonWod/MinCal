@@ -25,6 +25,7 @@ from app.config import get_settings  # noqa: E402
 from app.db.init_db import _USER_MIGRATIONS, ensure_default_admin, generate_default_password  # noqa: E402
 from app.db.models import User  # noqa: E402
 from app.db.session import get_db  # noqa: E402
+from app.auth.deps import get_current_user  # noqa: E402
 from app.main import app  # noqa: E402
 
 VALID_PASSWORD = "Str1nggg12345"
@@ -120,6 +121,46 @@ def test_register_success(client, session):
     assert body["username"] == "alice"
     assert len(session.added) == 1
     assert session.commits == 1
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({}, "alice"),
+    ({"display_name": None}, "alice"),
+    ({"display_name": "  \t　"}, "alice"),
+    ({"display_name": " 本地用户 "}, "alice"),
+    ({"display_name": "本地账户"}, "alice"),
+    ({"display_name": "本地账号"}, "alice"),
+    ({"display_name": "我"}, "alice"),
+    ({"display_name": " 我是小王 "}, "我是小王"),
+])
+def test_register_uses_real_display_name(client, session, monkeypatch, extra, expected):
+    monkeypatch.setattr(auth_router, "hash_password", lambda _: "unused")
+    monkeypatch.setattr(auth_router, "extract_salt", lambda _: "unused")
+    payload = {"username": "alice", "password": VALID_PASSWORD, **extra}
+    response = client.post("/auth/register", json=payload)
+    assert response.status_code == 201
+    assert response.json()["display_name"] == session.added[0].display_name == expected
+
+
+def test_login_and_me_correct_pre_migration_profile(client, session, monkeypatch):
+    user = User(
+        id=uuid.uuid4(), username="alice", display_name="  本地账户 ",
+        password_hash="unused", timezone="UTC", color="#4F46E5",
+    )
+    session._users["alice"] = user
+    monkeypatch.setattr(auth_router, "verify_password", lambda *_: True)
+    response = client.post("/auth/login", json={"username": "alice", "password": VALID_PASSWORD})
+    assert response.status_code == 200
+    assert response.json()["display_name"] == "alice"
+    app.dependency_overrides[get_current_user] = lambda: user
+    assert client.get("/auth/me").json()["display_name"] == "alice"
+
+
+def test_profile_updates_require_auth_and_only_accept_profile_fields(client):
+    assert client.patch("/auth/me", json={"display_name": "New"}).status_code == 401
+    app.dependency_overrides[get_current_user] = lambda: User(username="alice")
+    for payload in ({}, {"color": "red"}, {"color": None}, {"color": "#abcdef00"}, {"display_name": "x" * 129}, {"display_name": "New", "username": "bob"}):
+        assert client.patch("/auth/me", json=payload).status_code == 422
 
 
 def test_register_duplicate_username_returns_409(client):

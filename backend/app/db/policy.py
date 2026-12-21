@@ -5,7 +5,7 @@
 """
 import uuid
 
-from sqlalchemy import or_
+from sqlalchemy import exists, or_
 
 from app.db.models import Event
 
@@ -13,7 +13,16 @@ from app.db.models import Event
 def visible_to(viewer_id) -> object:
     """查看者可见范围：本人全部事件 + 他人的非 private 事件。"""
     uid = uuid.UUID(str(viewer_id))
-    return or_(Event.owner_id == uid, Event.visibility != "private")
+    return or_(Event.owner_id == uid, Event.visibility.in_(("busy", "public")))
+
+
+def has_shared_events(owner_id):
+    """Only active shared events make an owner's name visible to coworkers."""
+    return exists().where(
+        Event.owner_id == owner_id,
+        Event.deleted.is_(False),
+        Event.visibility.in_(("busy", "public")),
+    )
 
 
 def owned_by(owner_id) -> object:

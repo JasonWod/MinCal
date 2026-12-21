@@ -73,6 +73,7 @@
 }
 #calendar-root .fc-event-main { height: 100%; color: var(--text-primary); }
 .event-surface {
+  container: event-card / inline-size;
   color: var(--text-primary);
   height: 100%;
   min-width: 0;
@@ -86,13 +87,27 @@
   overflow: hidden;
 }
 .fc-event:hover .event-surface { box-shadow: inset 0 0 0 1px var(--event-ink); }
-.event-surface :is(strong, span) {
+.event-caption {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  gap: 5px;
+}
+.event-surface :is(strong, span, small) {
   display: block;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
 .event-surface strong { font-size: 13px; font-weight: 600; }
+.event-category { flex: none; width: 6px; height: 6px; border-radius: 50%; align-self: center; }
+.event-caption small {
+  flex: none;
+  max-width: 48%;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
 .event-surface span { font-size: 11px; }
 :is(.fc-timegrid-event-short, .fc-daygrid-event) .event-surface {
   display: flex;
@@ -101,6 +116,18 @@
   gap: 4px;
 }
 :is(.fc-timegrid-event-short, .fc-daygrid-event) .event-surface span { max-width: 48%; }
+:is(.fc-timegrid-event-short, .fc-daygrid-event) .event-surface:has(small) span { max-width: 5ch; font-variant-numeric: tabular-nums; text-overflow: clip; }
+/* 同时段多人并排时优先保留署名，完整内容仍可悬停查看。 */
+@container event-card (max-width: 115px) {
+  .event-surface:has(small) span { display: none; }
+}
+@container event-card (max-width: 74px) {
+  .event-caption .event-category { display: none; }
+}
+@container event-card (max-width: 54px) {
+  .event-caption:has(small) strong { display: none; }
+  .event-caption small { max-width: 100%; text-overflow: clip; }
+}
 .mincal-busy .event-surface {
   background-image: repeating-linear-gradient(125deg, transparent 0 5px, var(--grid) 5px 6px);
 }

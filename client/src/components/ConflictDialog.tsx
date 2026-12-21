@@ -39,6 +39,7 @@ function VersionColumn({
       </div>
       {snapshot.deleted ? <div>日程已删除</div> : !snapshot.title ? <div>尚未获取完整日程</div> : <>
       <div className="break-words" style={{ color: "var(--text-primary)" }}>{String(snapshot.title)}</div>
+      {!!snapshot.owner_display_name && <p className="mt-1 break-all">创建者　{String(snapshot.owner_display_name)}</p>}
       <div className="mt-1" style={{ color: "var(--text-tertiary)" }}>
         {fmtTime(snapshot.start_time)} – {fmtTime(snapshot.end_time)}
       </div>

@@ -92,8 +92,7 @@ def test_masked_event_keeps_owner_signature():
     }
     masked = mask_event_dict(payload, OTHER)
     assert masked["title"] == "Busy"
-    # 回归 #2：owner_display_name 也应在 MASKABLE_FIELDS 中
-    assert masked["owner_display_name"] is None
+    assert masked["owner_display_name"] == "张三"
 
 
 def test_anonymous_cannot_view_anything():

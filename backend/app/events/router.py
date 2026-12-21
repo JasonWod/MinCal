@@ -30,6 +30,7 @@ from app.db.init_db import lock_event_writes, next_version
 from app.db.models import Event, EventAttendee, User
 from app.db.policy import visible_to
 from app.db.session import get_db
+from app.users.profile import display_name
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -151,8 +152,8 @@ class EventUpdate(BaseModel):
 class EventOut(BaseModel):
     id: str
     owner_id: str
-    # B04：busy 掩码会把署名置 None，模型必须允许空署名，否则整条列表校验失败。
-    owner_display_name: Optional[str] = None
+    owner_display_name: str
+    owner_color: str
     title: str
     description: Optional[str] = None
     start_time: datetime
@@ -184,11 +185,12 @@ def to_out(event: Event, viewer_id) -> EventOut:
     data = {
         k: getattr(event, k)
         for k in EventOut.__fields__
-        if k != "owner_display_name"
+        if k not in {"owner_display_name", "owner_color"}
     }
     data["id"] = str(event.id)
     data["owner_id"] = str(event.owner_id)
-    data["owner_display_name"] = event.owner.display_name
+    data["owner_color"] = event.owner.color
+    data["owner_display_name"] = display_name(event.owner.username, event.owner.display_name)
     return EventOut(**mask_event_dict(data, viewer_id))
 
 

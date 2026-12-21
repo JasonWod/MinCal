@@ -2,7 +2,8 @@ import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { isOwnerOf } from "../lib/eventUtils";
 import type { EventItem, User, SyncStatus } from "../lib/types";
 import type { LocalPrefs } from "../lib/prefs";
-import { getPrefs, savePrefs } from "../lib/prefs";
+import { getPrefs, PREFS_KEY, savePrefs } from "../lib/prefs";
+import { displayNameFor } from "../lib/identity";
 import { LOCAL_SCOPE } from "../lib/localStore";
 import * as api from "../lib/api";
 import { syncIdentityQuery } from "../lib/workspace";
@@ -11,7 +12,7 @@ import {
   type ChangeOp, type ConflictRecord, type OutboxEntry, type Workspace,
 } from "../sync/outbox";
 import {
-  acknowledge, applyPull, chooseVersion, eventFields, hasRemote, sameEvent, validRange,
+  acknowledge, applyOwnerNames, applyPull, chooseVersion, eventFields, hasRemote, sameEvent, validRange,
 } from "../sync/changes";
 import { backoffDelay, shouldTriggerSync, attachFocusSync, type ConnectionState } from "../sync/reconnect";
 
@@ -44,6 +45,7 @@ interface EventStore {
   setConnectionState: (state: ConnectionState) => void;
   setVersion: (v: number) => void;
   setPendingCount: (n: number) => void;
+  importLocalEvents: () => Promise<number>;
   localCreate: (data: Record<string, unknown>) => Promise<void>;
   localUpdate: (id: string, data: Record<string, unknown>, expected?: EventItem) => Promise<void>;
   localDelete: (id: string, expected?: EventItem) => Promise<void>;
@@ -70,11 +72,39 @@ let lastFocusPullAt: number | null = null;
 let generation = 0;
 let accountChanged = false;
 
-function boundUser(): User | null {
+function normalizedUser(user: User): User {
+  return { ...user, display_name: displayNameFor(user) };
+}
+
+function boundUser(raw?: string | null): User | null {
   try {
-    const binding = JSON.parse(localStorage.getItem(BOUND) || "null");
-    return binding?.server === api.getServer() && binding.user?.id ? binding.user : null;
+    if (raw === undefined) raw = localStorage.getItem(BOUND);
+    const binding = JSON.parse(raw || "null");
+    return binding?.server === api.getServer() && binding.user?.id ? normalizedUser(binding.user) : null;
   } catch { return null; }
+}
+
+function rememberProfile(user: User): LocalPrefs {
+  const prefs = getPrefs();
+  if (prefs.display_name_source === "account" && prefs.display_name === user.display_name && prefs.color === user.color) return prefs;
+  const localUser: LocalPrefs = { ...prefs, display_name: user.display_name, color: user.color, display_name_source: "account" };
+  // 同步资料可在下次启动或联网后重新获取。偏好空间不足时仍要让本机日历可读。
+  try { return savePrefs(localUser); }
+  catch { return localUser; }
+}
+
+function myName(state: EventStore) {
+  return state.currentUser ? displayNameFor(state.currentUser) : state.localUser.display_name;
+}
+
+function sameProfile(a?: User | null, b?: User | null) {
+  return a?.id === b?.id && a?.display_name === b?.display_name && a?.color === b?.color;
+}
+
+function withMyProfile(events: EventItem[], selfId: string, name: string, color?: string) {
+  return events.map((e) => e.owner_id === selfId &&
+    (e.owner_display_name !== name || (color && e.owner_color !== color))
+    ? { ...e, owner_display_name: name, ...(color && { owner_color: color }) } : e);
 }
 
 function scopeOf(state: EventStore): string {
@@ -86,10 +116,11 @@ function guard() {
   const server = api.getServer();
   const scope = scopeOf(state);
   const epoch = generation;
-  const binding = localStorage.getItem(BOUND);
+  // 只比较身份，不比较整个资料。改名不能使正在保存的草稿或回执失效。
+  const binding = boundUser()?.id;
   const active = () => !accountChanged && generation === epoch && server === api.getServer() &&
-    scopeOf(useEventStore.getState()) === scope && localStorage.getItem(BOUND) === binding &&
-    (scope === LOCAL_SCOPE || boundUser()?.id === state.selfId);
+    scopeOf(useEventStore.getState()) === scope && boundUser()?.id === binding &&
+    (scope === LOCAL_SCOPE || binding === state.selfId);
   return {
     scope, active, state,
     check: () => { if (!active()) throw new Error("登录账号或服务器已改变，请重新打开日程"); },
@@ -101,7 +132,7 @@ function publish(workspace: Workspace) {
   if (scopeOf(state) !== workspace.scope) return;
   const { conflicts, version, pending, events } = workspace;
   useEventStore.setState({
-    events: Array.from(events.values()),
+    events: withMyProfile(Array.from(events.values()), state.selfId, myName(state), state.currentUser?.color),
     version,
     conflicts,
     pendingCount: pending.length,
@@ -117,10 +148,21 @@ function storageError(error: unknown) {
   useEventStore.setState({ syncStatus: "error", syncError: "本地存储失败，未推进同步进度。" + errorMessage(error) });
 }
 
-async function refreshWorkspace() {
+async function refreshWorkspace(repairName = false) {
   const ctx = guard();
   try {
-    const workspace = await readOutbox(ctx.scope);
+    // 常规聚焦仅需读修订号。登录、启动或改名再校正旧缓存，并与本机编辑串行。
+    let workspace!: Workspace;
+    if (repairName) {
+      await changeOutbox(ctx.scope, (draft) => {
+        ctx.check();
+        const state = useEventStore.getState();
+        applyOwnerNames(draft, { [state.selfId]: myName(state) },
+          state.currentUser ? { [state.selfId]: state.currentUser.color } : {});
+      }, (next) => { workspace = next; });
+    } else {
+      workspace = await readOutbox(ctx.scope);
+    }
     if (!ctx.active()) return;
     publish(workspace);
     const state = useEventStore.getState();
@@ -138,7 +180,7 @@ function localChange(
   op: ChangeOp, id: string, data: Record<string, unknown>, expected?: EventItem
 ) {
   const ctx = guard();
-  const { selfId, currentUser, localUser } = ctx.state;
+  const { selfId } = ctx.state;
   let change: OutboxEntry | undefined;
   return changeOutbox(ctx.scope, (draft) => {
     ctx.check();
@@ -161,7 +203,8 @@ function localChange(
         ...existing, ...data,
         id,
         owner_id: existing?.owner_id ?? selfId,
-        owner_display_name: existing?.owner_display_name || currentUser?.display_name || localUser.display_name,
+        owner_display_name: myName(useEventStore.getState()),
+        owner_color: useEventStore.getState().currentUser?.color,
         title: String(data.title ?? existing?.title ?? "").trim() || "新事件",
         start_time: (data.start_time ?? existing?.start_time) as string,
         end_time: (data.end_time ?? existing?.end_time) as string,
@@ -209,8 +252,11 @@ export const useEventStore: UseBoundStore<StoreApi<EventStore>> = create<EventSt
       // 离线冷启动时沿用最后一次确认的账号。未知账号只写本机，不自动迁入。
       const user = enabled ? boundUser() : null;
       confirmAccount = enabled;
-      set({ selfId: user?.id || initialPrefs.id, currentUser: user, syncEnabled: enabled });
-      await refreshWorkspace();
+      set({
+        selfId: user?.id || initialPrefs.id, currentUser: user, syncEnabled: enabled,
+        localUser: user ? rememberProfile(user) : getPrefs(),
+      });
+      await refreshWorkspace(true);
       setupFocusSync();
       set({ initialized: true });
       if (enabled) void get().syncNow();
@@ -220,29 +266,74 @@ export const useEventStore: UseBoundStore<StoreApi<EventStore>> = create<EventSt
     addEvent: (event) => set((s) => ({ events: [...s.events, event] })),
     updateEvent: (event) => set((s) => ({ events: s.events.map((e) => e.id === event.id ? event : e) })),
     deleteEvent: (id) => set((s) => ({ events: s.events.filter((e) => e.id !== id) })),
-    setUser: (user) => {
+    setUser: (value) => {
+      const user = value && normalizedUser(value);
+      const sameAccount = !accountChanged && user && get().currentUser?.id === user.id && boundUser()?.id === user.id;
       accountChanged = false;
       if (user) localStorage.setItem(BOUND, JSON.stringify({ server: api.getServer(), user }));
       else localStorage.removeItem(BOUND);
+      const localUser = user ? rememberProfile(user) : get().localUser;
+      if (user && sameAccount) {
+        const changed = !sameProfile(get().currentUser, user);
+        set((state) => ({
+          currentUser: user, localUser,
+          events: changed ? withMyProfile(state.events, user.id, user.display_name, user.color) : state.events,
+        }));
+        if (changed) void refreshWorkspace(true);
+        return;
+      }
       generation++;
       confirmAccount = false;
       if (syncInFlight && user) dirty = true;
       disconnectWS();
       const selfId = user?.id || get().localUser.id;
       set({
-        currentUser: user, selfId, syncEnabled: !!user, sessionChanged: false,
+        currentUser: user, selfId, localUser, syncEnabled: !!user, sessionChanged: false,
         events: [], pendingCount: 0, conflicts: [], version: 0, lastSyncAt: null, syncError: null,
         syncStatus: user ? "syncing" : "local",
       });
-      void refreshWorkspace();
+      void refreshWorkspace(true);
     },
-    setLocalPrefs: (partial) => set({ localUser: savePrefs(partial) }),
+    setLocalPrefs: (partial) => {
+      const { currentUser, localUser: previous, selfId, events } = get();
+      const localUser = savePrefs(currentUser
+        ? { ...partial, color: currentUser.color, display_name: displayNameFor(currentUser), display_name_source: "account" }
+        : partial);
+      const changed = !currentUser && previous.display_name !== localUser.display_name;
+      set({ localUser, events: changed ? withMyProfile(events, selfId, localUser.display_name) : events });
+      if (changed) void refreshWorkspace(true);
+    },
     setSyncEnabled: (b) => set({ syncEnabled: b, syncStatus: b ? "syncing" : "local" }),
     setSyncStatus: (status) => set({ syncStatus: status }),
     setConnectionState: (connectionState) => set({ connectionState }),
     setVersion: (version) => set({ version }),
     setPendingCount: (pendingCount) => set({ pendingCount }),
 
+    importLocalEvents: async () => {
+      const ctx = guard();
+      if (!ctx.state.currentUser || !ctx.state.syncEnabled || ctx.scope === LOCAL_SCOPE) {
+        throw new Error("请先登录云账号");
+      }
+      let count = 0;
+      await changeOutbox(ctx.scope, (draft, source) => {
+        ctx.check();
+        const user = get().currentUser!;
+        count = 0;
+        const occupied = new Set([...draft.pending.map(p => p.data.id), ...draft.conflicts.map(c => c.id)]);
+        for (const [id, local] of source!) {
+          if (local.deleted || local.owner_id !== LOCAL_SCOPE || occupied.has(id) || draft.events.has(id)) continue;
+          validRange(local);
+          const event = { ...local, owner_id: user.id, owner_display_name: user.display_name,
+            owner_color: user.color, version: 1 };
+          draft.events.set(id, event);
+          draft.pending.push(queued("create", { id, ...eventFields(event) }));
+          source!.delete(id);
+          count++;
+        }
+      }, publish, ctx.active);
+      if (count && ctx.active()) dirty = true;
+      return count;
+    },
     localCreate: (data) => localChange("create", crypto.randomUUID(), data),
     localUpdate: (id, data, expected) => localChange("update", id, data, expected),
     localDelete: (id, expected) => localChange("delete", id, {}, expected),
@@ -259,6 +350,7 @@ export const useEventStore: UseBoundStore<StoreApi<EventStore>> = create<EventSt
           ...existing, ...data, id,
         } as EventItem;
         validRange(restored);
+        if (restored.owner_id === ctx.state.selfId) restored.owner_display_name = myName(get());
         draft.events.set(id, restored);
       }, publish);
     },
@@ -325,7 +417,9 @@ async function runSync(): Promise<void> {
         if (confirmAccount || !ctx.state.currentUser) {
           const user = await api.auth.me();
           if (!ctx.active() || !useEventStore.getState().syncEnabled) return;
-          if (ctx.state.selfId !== user.id) ctx.state.setUser(user);
+          if (!ctx.state.currentUser || sameProfile(ctx.state.currentUser, boundUser())) {
+            ctx.state.setUser(user);
+          }
           confirmAccount = false;
           ctx = guard();
         }
@@ -392,12 +486,20 @@ async function syncWorkspace(ctx: ReturnType<typeof guard>) {
     }
   }
   if (!active()) return;
+  const profileAtRequest = boundUser();
   const result = await api.sync.pull(workspace.version);
   if (!active()) return;
+  if (result.current_user && result.current_user.id !== ctx.state.selfId) {
+    throw new Error("同步账号不匹配，请重新登录");
+  }
+  // 在拉取期间若本机另一窗口已改名，旧响应不能把刚保存的资料回滚。
+  if (result.current_user && sameProfile(profileAtRequest, boundUser())) {
+    ctx.state.setUser(result.current_user);
+  }
   try {
     await changeOutbox(scope, (draft) => {
       ctx.check();
-      applyPull(draft, result, ctx.state.selfId);
+      applyPull(draft, { ...result, current_user: boundUser() ?? undefined }, ctx.state.selfId);
     }, (next) => {
       if (!active()) return;
       publish(next);
@@ -418,7 +520,25 @@ export function setupFocusSync(): void {
   if (focusSyncAttached) return;
   focusSyncAttached = true;
   window.addEventListener("storage", (event) => {
+    const store = useEventStore.getState();
+    if (event.key === PREFS_KEY && !store.currentUser && !accountChanged) {
+      const localUser = getPrefs();
+      useEventStore.setState({
+        localUser, events: withMyProfile(store.events, store.selfId, localUser.display_name),
+      });
+      return;
+    }
     if (event.key === BOUND && event.newValue !== event.oldValue) {
+      const user = boundUser(event.newValue);
+      if (!accountChanged && user && user.id === store.currentUser?.id &&
+          boundUser(event.oldValue)?.id === user.id) {
+        if (event.newValue !== localStorage.getItem(BOUND)) return;
+        useEventStore.setState({
+          currentUser: user, localUser: rememberProfile(user),
+          events: withMyProfile(store.events, user.id, user.display_name, user.color),
+        });
+        return;
+      }
       accountChanged = true;
       generation++;
       disconnectWS();

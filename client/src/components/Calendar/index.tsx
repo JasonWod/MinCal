@@ -26,11 +26,13 @@ type TimeChange = { event: EventApi; oldEvent?: EventApi; revert(): void };
 /** 把 store 事件转换成 FullCalendar 需要的结构（含他人 busy 的脱敏显示） */
 export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false) {
   const masked = isOtherBusy(e, selfId);
-  const background = masked ? "#8E8E93" : eventColor(e.color);
+  const background = e.owner_color ? eventColor(e.owner_color) : masked ? "#8E8E93" : eventColor(e.color);
   const title = masked ? "忙碌" : e.title;
   return {
     id: e.id,
     title: e.owner_display_name ? `${title} · ${e.owner_display_name}` : title,
+    extendedProps: { summary: title, ownerName: e.owner_display_name,
+      category: !masked && e.color && eventColor(e.color) !== background ? eventColor(e.color) : undefined },
     start: e.start_time,
     end: e.end_time,
     allDay: e.all_day,
@@ -94,7 +96,7 @@ export function FullCalendar() {
   };
 
   const openEdit = (ev: EventItem) => {
-    if (isOtherBusy(ev, selfId)) { setHint("他人的日程已隐藏详情，仅显示忙碌状态"); return; }
+    if (isOtherBusy(ev, selfId)) { setHint(`${ev.owner_display_name || "同事"}在此时段忙碌，详情已隐藏`); return; }
     setEditorTarget({ mode: "edit", event: ev });
   };
   const deleteEvent = (ev: EventItem) => openEdit(ev);
@@ -163,11 +165,17 @@ export function FullCalendar() {
             dayCellContent={({ date, view, dayNumberText }) => view.type === "dayGridMonth" ? String(date.getDate()) : dayNumberText}
             slotLabelFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
             eventTimeFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
+            slotEventOverlap={false}
             eventDisplay="block"
             eventContent={({ event, timeText }) => (
-              <div className="event-surface" style={{ "--event-ink": event.backgroundColor } as CSSProperties}>
-                {timeText && <span>{timeText}</span>}
-                <strong>{event.title}</strong>
+              <div className="event-surface" title={event.title}
+                style={{ "--event-ink": event.backgroundColor } as CSSProperties}>
+                {timeText && <span title={timeText}>{timeText}</span>}
+                <div className="event-caption">
+                  {event.extendedProps.category && <i className="event-category" style={{ background: event.extendedProps.category }} />}
+                  <strong>{event.extendedProps.summary}</strong>
+                  {event.extendedProps.ownerName && <small>{event.extendedProps.ownerName}</small>}
+                </div>
               </div>
             )}
             slotMinTime="00:00:00"

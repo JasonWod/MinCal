@@ -18,6 +18,42 @@ vi.mock("@fullcalendar/react", async () => {
     return <button onClick={() => props.dateClick({ date: new Date(2027, 1, 12, 10), allDay: false })}>选择2月12日10点</button>;
   }) };
 });
+
+it("注册使用用户名和所选颜色，登录后迁入本机日程，资料保存失败保留原资料和输入", async () => {
+  const profile = { ...user, display_name: user.username, color: "#10B981" };
+  const state = useEventStore.getState();
+  await state.localCreate(draft);
+  const register = vi.spyOn(api.auth, "register").mockResolvedValue(profile);
+  vi.spyOn(api.auth, "login").mockResolvedValue({ access_token: "mock", refresh_token: "mock" });
+  vi.spyOn(api, "setToken").mockResolvedValue(undefined);
+  vi.spyOn(api.auth, "me").mockResolvedValue(profile);
+  vi.spyOn(api.sync, "push").mockRejectedValue(new Error("offline"));
+  const patch = vi.spyOn(api.auth, "updateProfile").mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ ...profile, color: "#EC4899", display_name: "小陈" });
+  render(<Settings initialSection="sync" onClose={vi.fn()} />);
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  fill("服务器地址", "https://team.example.test");
+  fill("用户名", user.username);
+  fill("密码", "sample");
+  click("账号颜色 #10B981");
+  click("注册并连接");
+  await screen.findByText("已将 1 项本机日程迁入当前账号。");
+  expect(register).toHaveBeenCalledWith({ username: user.username, password: "sample", display_name: user.username, color: profile.color });
+  expect(await local.getAllLocalEvents()).toHaveLength(0);
+  expect(await pending()).toHaveLength(1);
+  click("个人信息");
+  fill("显示名称", "小陈");
+  click("个人颜色 #EC4899");
+  click("保存信息");
+  await screen.findByText(/个人信息未保存/);
+  expect(useEventStore.getState().currentUser).toEqual(profile);
+  expect((screen.getByLabelText("显示名称") as HTMLInputElement).value).toBe("小陈");
+  click("保存信息");
+  await screen.findByText("个人信息已保存");
+  expect(patch).toHaveBeenCalledWith({ display_name: "小陈", color: "#EC4899" });
+  expect(useEventStore.getState().events[0]).toMatchObject({ owner_display_name: "小陈", owner_color: "#EC4899" });
+});
 afterEach(() => { cleanup(); disconnectWS(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
 const user = { id: "u1", username: "tester", display_name: "测试用户", timezone: "UTC", color: "blue" };
 const draft = { title: "测试日程", start_time: "2027-02-12T10:00:00Z", end_time: "2027-02-12T11:00:00Z" };

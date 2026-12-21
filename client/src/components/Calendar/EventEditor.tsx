@@ -45,7 +45,7 @@ export function EventEditor({
   target: EditorTarget;
   onClose: () => void;
 }) {
-  const { localCreate, localUpdate, localDelete, selfId, events } = useEventStore();
+  const { localCreate, localUpdate, localDelete, selfId, events, currentUser, localUser } = useEventStore();
   // 表单和比较基准必须来自同一份打开时快照，不能随同步刷新而前移。
   const opened = useRef({ target, selfId, server: getServer() }).current;
   const isCreate = opened.target.mode === "create";
@@ -53,6 +53,8 @@ export function EventEditor({
   const draft = existing ?? (opened.target.mode === "create" ? opened.target.draft ?? {} : {});
   const accountChanged = opened.selfId !== selfId || opened.server !== getServer();
   const latest = existing ? events.find((e) => e.id === existing.id && !e.deleted) : null;
+  const ownerName = existing ? latest?.owner_display_name ?? existing.owner_display_name
+    : currentUser?.display_name ?? localUser.display_name;
 
   // 单机模式下 selfId === "local"，本地事件 owner_id 也是 "local" → 一定可编辑。
   const isOwner = !accountChanged && (isCreate || isOwnerOf(existing!, selfId));
@@ -294,9 +296,9 @@ export function EventEditor({
           </div>
         )}
 
-        {existing?.owner_display_name && (
-          <div className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-            创建者：{existing.owner_display_name}
+        {ownerName && !accountChanged && (
+          <div className="text-xs break-all" style={{ color: "var(--text-tertiary)" }}>
+            创建者：{ownerName}
           </div>
         )}
 
@@ -462,7 +464,7 @@ export function EventEditor({
               }}
             >
               <Lock size={12} />
-              {visibility === "private" ? "仅自己可见" : visibility === "busy" ? "同事只看到忙碌时段，看不到标题、地点和描述" : "同事可以查看标题、地点和描述"}
+              {visibility === "private" ? "仅自己可见" : visibility === "busy" ? "同事可以看到你的姓名和忙碌时段，看不到标题、地点和描述" : "同事可以查看姓名、标题、地点和描述"}
             </div>
           </div>
         )}

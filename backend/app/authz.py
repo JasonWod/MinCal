@@ -13,8 +13,8 @@ from typing import Any, Dict, Optional
 VISIBILITIES: tuple = ("public", "busy", "private")
 # 非所有者查看他人 busy 事件时的占位标题
 BUSY_MASK = "Busy"
-# busy 掩码时需要清空的字段
-MASKABLE_FIELDS: tuple = ("description", "location", "color", "owner_display_name")
+# 同事可识别忙碌日程的创建者，具体安排仍然隐藏。
+MASKABLE_FIELDS: tuple = ("description", "location", "color", "recurrence", "reminder_min")
 
 
 class PolicyError(ValueError):

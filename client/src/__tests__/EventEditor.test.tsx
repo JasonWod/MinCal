@@ -12,6 +12,7 @@ function makeEvent(over: Partial<EventItem> = {}): EventItem {
   return {
     id: "ev-1",
     owner_id: "local",
+    owner_display_name: "我",
     title: "写错的标题",
     description: "",
     start_time: "2026-10-26T02:00:00.000Z",

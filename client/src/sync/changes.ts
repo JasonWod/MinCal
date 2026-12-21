@@ -1,4 +1,5 @@
 import type { EventItem, PushResult, SyncResult } from "../lib/types";
+import { displayNameFor, isPlaceholderName } from "../lib/identity";
 import { type ConflictRecord, type OutboxEntry, queued, type Workspace } from "./outbox";
 
 type Ack = PushResult["results"][number];
@@ -53,11 +54,43 @@ export function acknowledge(draft: Workspace, sent: OutboxEntry, result: Ack) {
   }
 }
 
+/** 署名是用户资料，不加入事件变更队列，也不更新事件时间或版本。 */
+export function applyOwnerNames(draft: Workspace, names: Record<string, string>, colors: Record<string, string> = {}) {
+  function relabel<T extends Partial<EventItem>>(event: T): T {
+    const name = event.owner_id && names[event.owner_id];
+    const color = event.owner_id && colors[event.owner_id];
+    if ((!name || name === event.owner_display_name) && (!color || color === event.owner_color)) return event;
+    return { ...event, ...(name && { owner_display_name: name }), ...(color && { owner_color: color }) };
+  }
+  for (const [id, event] of draft.events) {
+    const next = relabel(event);
+    if (next !== event) draft.events.set(id, next);
+  }
+  draft.conflicts = draft.conflicts.map((conflict) => {
+    const localSnapshot = relabel(conflict.localSnapshot);
+    const serverSnapshot = relabel(conflict.serverSnapshot);
+    return localSnapshot === conflict.localSnapshot && serverSnapshot === conflict.serverSnapshot
+      ? conflict : { ...conflict, localSnapshot, serverSnapshot };
+  });
+  // 老版本的离线队列可能带有署名，正常更新请求不需要额外传这个字段。
+  draft.pending = draft.pending.map((entry) => {
+    if (!("owner_display_name" in entry.data)) return entry;
+    const owner = draft.events.get(entry.data.id)?.owner_id ?? String(entry.data.owner_id || "");
+    const name = names[owner];
+    return name && entry.data.owner_display_name !== name
+      ? { ...entry, data: { ...entry.data, owner_display_name: name } } : entry;
+  });
+}
+
 /** 游标随增量写入一起提交，冲突远端正文也必须保留。 */
 export function applyPull(draft: Workspace, result: SyncResult, selfId: string) {
   if (result.version < draft.version) return;
   const pendingIds = new Set(draft.pending.map((item) => item.data.id));
+  const names: Record<string, string> = {};
   for (const row of result.events) {
+    if (!row.deleted && row.owner_display_name && !isPlaceholderName(row.owner_display_name)) {
+      names[row.owner_id] = row.owner_display_name.trim();
+    }
     if (pendingIds.has(row.id)) {
       draft.conflicts = draft.conflicts.map((conflict) => {
         if (conflict.id !== row.id || row.version < conflict.server_version) return conflict;
@@ -73,6 +106,11 @@ export function applyPull(draft: Workspace, result: SyncResult, selfId: string) 
       draft.events.set(row.id, row);
     }
   }
+  Object.assign(names, result.owner_names);
+  if (result.current_user?.id === selfId) names[selfId] = displayNameFor(result.current_user);
+  const colors = { ...result.owner_colors };
+  if (result.current_user?.id === selfId) colors[selfId] = result.current_user.color;
+  if (Object.keys(names).length || Object.keys(colors).length) applyOwnerNames(draft, names, colors);
   draft.version = result.version;
 }
 
@@ -86,7 +124,8 @@ export function chooseVersion(
 ) {
   const { id } = expected;
   const conflict = draft.conflicts.find((row) => row.id === id);
-  if (!conflict || JSON.stringify(conflict) !== JSON.stringify(expected)) {
+  const ignoreName = (key: string, value: unknown) => key === "owner_display_name" || key === "owner_color" ? undefined : value;
+  if (!conflict || JSON.stringify(conflict, ignoreName) !== JSON.stringify(expected, ignoreName)) {
     throw new Error("冲突内容已更新，请核对后再选择");
   }
   const local = draft.events.get(id);

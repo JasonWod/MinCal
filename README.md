@@ -1,15 +1,22 @@
 # MinCal
 
-Windows 桌面日历，支持本机离线使用和自托管团队同步。
+面向小团队的 Windows 共享日历。在同一台自托管服务器上同步日程，用姓名和账号颜色区分成员。断网也能查看和编辑，恢复连接后自动同步。
 
-**[下载 v0.4.0 · Windows x64 安装包](https://github.com/JasonWod/MinCal/releases/download/v0.4.0/MinCal_0.4.0_x64-setup.exe)** · [发布说明](https://github.com/JasonWod/MinCal/releases/tag/v0.4.0) · [更新记录](CHANGELOG.md) · [服务端更新命令](#服务端命令行)
+**[下载 v0.4.1 · Windows x64 安装包](https://github.com/JasonWod/MinCal/releases/download/v0.4.1/MinCal_0.4.1_x64-setup.exe)** · [发布说明](https://github.com/JasonWod/MinCal/releases/tag/v0.4.1) · [更新记录](CHANGELOG.md) · [服务端更新命令](#服务端命令行)
 
 ## 快速开始
 
-1. 下载 `MinCal_0.4.0_x64-setup.exe` 并安装。**从 v0.1.9 升级可直接安装 v0.4.0**，无需中间版本。请先保存编辑内容并从托盘退出旧客户端。
-2. 打开日历即可在本机创建日程，无需账号。托盘可快速查看三天日程，主窗口支持月、周、日视图。
-3. 在「设置 → 外观」选择液态玻璃、自动或实色材质，可切换深浅主题和减少动态效果。两个窗口共享外观偏好。
-4. 团队用户在「设置 → 同步设置」填写服务器地址，例如 `http://<服务器IP>:28091`。离线修改会保存在本机，重连后上传。遇到同步冲突可对照本地和服务器内容再选择。
+1. 下载 `MinCal_0.4.1_x64-setup.exe` 并安装。**从 v0.1.9 升级可直接安装 v0.4.1**，无需中间版本。请先保存编辑内容并从托盘退出旧客户端。
+2. 团队成员在「设置 → 同步设置」填写同一台服务器的地址，注册或登录自己的账号。已有部署请先[更新服务端](#服务端命令行)，再更新各成员客户端。
+3. 注册时可以选择账号颜色、填写显示名称。留空时显示用户名。以后可在「设置 → 个人信息」修改并保存，所有设备及同事可见的历史日程都会随下次同步更新。
+4. 单击系统托盘图标查看三天日程。双击图标、小窗日期、日程或空白处打开完整日历，单击日程查看详情。可在「设置 → 外观」调整液态玻璃效果和深浅主题。
+
+### 已有日程如何同步
+
+- **在本机注册新账号**后，本机创建且未删除的日程会按最后一次编辑结果自动迁入新账号，保留原可见性。迁入后归该账号管理，断开连接后不再出现在独立的本机日历中。共用电脑上注册前，请核对本机日程。
+- **已经有账号**的用户登录后，可在「同步设置」点击「将 … 项本机日程迁入 …」。仅在有本机日程时显示。普通登录、换账号不会自动上传未归属的日程。
+- **公开**日程显示内容和署名，**忙碌**时段只展示时间、署名和账号颜色，**私有**日程只对本人可见。账号颜色标记创建者。主日历用小圆点标记与账号颜色不同的单条日程配色。
+- 旧账号若仍使用「本地用户」「本地账户」等默认署名，服务端升级后会改用用户名，原有自定义姓名保留。
 
 ![MinCal v0.4.0 浅色液态玻璃周视图，使用示例日程](docs/screenshots/week-v0.4.0.png)
 
@@ -18,10 +25,10 @@ Windows 桌面日历，支持本机离线使用和自托管团队同步。
 
 ![MinCal v0.4.0 深色托盘窗口](docs/screenshots/tray-v0.4.0.png)
 
-安装包的 SHA-256 见 [v0.4.0 发布说明](https://github.com/JasonWod/MinCal/releases/tag/v0.4.0)。在下载目录用 PowerShell 计算并核对。
+安装包的 SHA-256 见 [v0.4.1 发布说明](https://github.com/JasonWod/MinCal/releases/tag/v0.4.1)。在下载目录用 PowerShell 计算并核对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\MinCal_0.4.0_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\MinCal_0.4.1_x64-setup.exe
 ```
 
 发布页上的 `.exe.sig` 和 `latest.json` 供应用内更新使用，手动安装只需下载 `.exe`。本版提供 Tauri 更新签名，未附加 Windows Authenticode 发布者签名。
@@ -36,7 +43,7 @@ Get-FileHash -Algorithm SHA256 .\MinCal_0.4.0_x64-setup.exe
 
 - 点击「下载」后，客户端验证更新签名和签名覆盖的版本号。确认「退出并安装」后才会启动安装包。主窗口或托盘有表单时，请先保存或关闭表单。
 - 点击「稍后」可在「设置 → 工作区」再次查看。已下载的安装包只留在本次进程中。便携版使用此功能会启动安装版安装程序。
-- 初次升级请联网确认已有同步账号。旧版按服务器与账号保存的待上传队列会导入一次，原始副本保留。本机日程与同步账号分别显示，断开账号后回到本机日历。切换账号前请保存好草稿。
+- 初次升级请联网确认已有同步账号。旧版按服务器与账号保存的待上传队列会导入一次，原始副本保留。断开账号后回到本机日历，未上传完成的账号日程会保留在原账号的队列中。切换账号前请保存好草稿。
 
 ### 服务端命令行
 
@@ -46,7 +53,7 @@ Get-FileHash -Algorithm SHA256 .\MinCal_0.4.0_x64-setup.exe
 
 ```bash
 mkdir -p scripts
-curl -fL https://raw.githubusercontent.com/JasonWod/MinCal/v0.4.0/scripts/update_server.py -o scripts/update_server.py
+curl -fL https://raw.githubusercontent.com/JasonWod/MinCal/v0.4.1/scripts/update_server.py -o scripts/update_server.py
 ```
 
 已有更新脚本的部署可直接执行以下命令。第二条会安装最新正式版，第三条用于指定版本，两种升级方式任选一种。
@@ -55,7 +62,7 @@ curl -fL https://raw.githubusercontent.com/JasonWod/MinCal/v0.4.0/scripts/update
 python3 scripts/update_server.py --check
 python3 scripts/update_server.py
 # 如需指定已发布的正式版本
-python3 scripts/update_server.py --version 0.4.0 --wait 120
+python3 scripts/update_server.py --version 0.4.1 --wait 120
 ```
 
 默认查询 GitHub 最新正式版。相同或更低版本会跳过。更新命令从发布标签的 `backend` 目录构建镜像，保留旧镜像，仅重建 `mincal-server`。脚本通过容器内的健康接口和 OpenAPI 版本复核结果。启动失败、健康检查超时或版本不符时尝试恢复旧镜像，更新失败返回非零退出码。
@@ -137,7 +144,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 28091
 
 1. 若需自动发布，在仓库 Actions Secrets 中配置 `TAURI_SIGNING_PRIVATE_KEY`，内容为与 `tauri.conf.json` 内置公钥配对的私钥文件全文。密钥有口令时另设 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。请离线备份私钥，禁止提交到版本库。更换公钥前需考虑已经安装的客户端仍信任原公钥。
 2. 核对 package.json、两个锁文件、Cargo.toml、tauri.conf.json 和 FastAPI 版本一致。更新 CHANGELOG，先通过测试。正式标签采用 `vX.Y.Z`。没有配置更新密钥时流水线只生成构建产物，由维护者在本机签名、验签后发布。自动发布时版本不匹配或验签失败会阻止发布。
-3. 如需本机生成清单，先构建并完成可选的 Windows 代码签名，再设置 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向私钥。执行 `python scripts/sign_update.py client/src-tauri/target/release/bundle/nsis/MinCal_0.4.0_x64-setup.exe --tag v0.4.0`。安装了 minisign 命令时可加 `--verify`。签名后不可再修改安装包。
+3. 如需本机生成清单，先构建并完成可选的 Windows 代码签名，再设置 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向私钥。执行 `python scripts/sign_update.py client/src-tauri/target/release/bundle/nsis/MinCal_0.4.1_x64-setup.exe --tag v0.4.1`。安装了 minisign 命令时可加 `--verify`。签名后不可再修改安装包。
 
 客户端使用 [Tauri 更新插件](https://v2.tauri.app/plugin/updater/)，服务端使用 [Docker Git 构建上下文](https://docs.docker.com/build/concepts/context/)。正式更新源固定为 JasonWod/MinCal 的 GitHub Releases。
 

@@ -45,7 +45,7 @@ beforeEach(async () => {
     selfId: "local",
     localUser: {
       id: "local",
-      display_name: "本地用户",
+      display_name: "我",
       timezone: "Asia/Shanghai",
       color: "#4F46E5",
     },

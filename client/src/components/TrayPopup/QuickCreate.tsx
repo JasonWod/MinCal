@@ -6,7 +6,7 @@ import { useDraftLock } from "../DesktopUpdate";
 import { format, addMinutes } from "date-fns";
 
 export function QuickCreate({ onClose, date, onDateChange }: { onClose: () => void; date?: Date; onDateChange?: (value: Date) => void }) {
-  const { localCreate } = useEventStore();
+  const { localCreate, currentUser } = useEventStore();
   useDraftLock();
   const [title, setTitle] = useState("");
   const [startTime, setStartTime] = useState(format(new Date(), "HH:mm"));
@@ -118,6 +118,7 @@ export function QuickCreate({ onClose, date, onDateChange }: { onClose: () => vo
             <option value="120">2h</option>
           </select>
         </div>
+        {currentUser && <p className="text-xs text-text-2 break-all">同事可见姓名（{currentUser.display_name}）和忙碌时段。</p>}
         {error && <p role="alert" className="text-xs text-[color:var(--danger)]">{error}</p>}
         <button
           disabled={saving}

@@ -192,22 +192,31 @@ export async function readWorkspace(scope: string, knownRevision?: number) {
  */
 export async function commitWorkspace(
   scope: string, revision: number, state: string,
-  updates: EventItem[], removals: string[]
+  updates: EventItem[], removals: string[],
+  transfer?: { revision: number; ids: string[]; active: () => boolean }
 ): Promise<boolean> {
   const db = await openDB();
   const [body, rows] = await Promise.all([encryptField(state), Promise.all(updates.map(sealEvent))]);
   const local = scope === LOCAL_SCOPE;
   const storeName = local ? STORE : ACCOUNT_EVENTS;
   return new Promise((resolve, reject) => {
-    const t = db.transaction([storeName, SYNC_STATE], "readwrite");
+    const t = db.transaction(transfer ? [ACCOUNT_EVENTS, STORE, SYNC_STATE] : [storeName, SYNC_STATE], "readwrite");
     const states = t.objectStore(SYNC_STATE);
     const events = t.objectStore(storeName);
+    const source = transfer && states.get(LOCAL_SCOPE);
     const read = states.get(scope);
     let applied = false;
     t.oncomplete = () => resolve(applied);
     t.onabort = () => reject(t.error || new Error("本地存储事务中断"));
     read.onsuccess = () => {
       if ((read.result?.revision ?? 0) !== revision) return;
+      // 两个工作区一起提交。任一窗口有新编辑时，重新读取后再迁入。
+      if (transfer && source) {
+        const row: SyncRow | undefined = source.result;
+        if (local || row?.revision !== transfer.revision || !transfer.active()) return;
+        for (const id of transfer.ids) t.objectStore(STORE).delete(id);
+        states.put({ ...row, revision: row.revision + 1 });
+      }
       for (const row of rows) events.put(local ? row : { ...row, scope });
       for (const id of removals) events.delete(local ? id : [scope, id]);
       states.put({ scope, revision: revision + 1, body });

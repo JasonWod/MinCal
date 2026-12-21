@@ -135,7 +135,8 @@ def test_uncommitted_version_cannot_be_skipped(rollback):
                     titles = [event["title"] for event in previous["events"] + after["events"]]
                     assert titles == (["B"] if rollback else ["A", "B"])
                     assert after["version"] == b["version"]
-                assert snapshot == delta == {"events": [], "version": 0}
+                assert snapshot == delta
+                assert snapshot["events"] == [] and snapshot["version"] == 0
                 if a:
                     assert a["version"] < b["version"]
 
@@ -186,7 +187,7 @@ def test_rest_and_pull_agree_on_versions_and_tombstones():
             assert tombstone["version"] > updated
             async with sessions() as db:
                 snapshot = await initial_sync(db, await db.get(User, uid))
-                assert snapshot == {"events": [], "version": tombstone["version"]}
+                assert snapshot["events"] == [] and snapshot["version"] == tombstone["version"]
                 assert (await db.get(SyncCursor, uid)).last_event_ver == snapshot["version"]
                 assert await pull(snapshot["version"]) == snapshot
 
