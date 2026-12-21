@@ -5,14 +5,7 @@ import { isOtherBusy } from "../../lib/eventUtils";
 import { parseISO, format } from "date-fns";
 import { Lock } from "lucide-react";
 
-const COLOR_MAP: Record<string, string> = {
-  blue: "#4F46E5",
-  green: "#10B981",
-  orange: "#F59E0B",
-  purple: "#8B5CF6",
-  red: "#EF4444",
-  pink: "#EC4899",
-};
+import { eventColor } from "../../lib/eventColors";
 
 export function EventItem({
   event,
@@ -29,7 +22,7 @@ export function EventItem({
   const start = parseISO(event.start_time);
   const end = parseISO(event.end_time);
   const color = event.color || "blue";
-  const barColor = COLOR_MAP[color] || "#4F46E5";
+  const barColor = eventColor(color);
 
   // 只有“别人的 busy 事件”才涂灰并隐去标题；自己的始终显示真实标题。
   const isBusy = isOtherBusy(event, selfId);
@@ -46,8 +39,8 @@ export function EventItem({
       role="button"
       tabIndex={0}
       aria-label={`事件 ${isBusy ? "忙碌" : event.title}`}
-      className="flex items-center gap-2 px-2 py-2 rounded-lg card-hover pressable"
-      style={{ background: isBusy ? "var(--bg-tertiary)" : "transparent" }}
+      className="tray-event flex items-center gap-2 px-2 py-2 rounded-lg pressable"
+      style={{ background: isBusy ? "var(--bg-tertiary)" : undefined }}
       onClick={() => onEdit?.(event)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -95,8 +88,8 @@ export function EventItem({
             <Lock size={10} className="inline ml-1" style={{ color: "var(--text-tertiary)" }} />
           )}
         </span>
-        {event.owner_display_name && (
-          <span className="text-[10px] truncate block" style={{ color: "var(--text-tertiary)" }}>
+        {event.owner_display_name && !isOwn && (
+          <span className="text-xs truncate block" style={{ color: "var(--text-tertiary)" }}>
             {event.owner_display_name}
           </span>
         )}

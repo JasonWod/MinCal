@@ -2,6 +2,7 @@
 // Kept free of React / Tauri imports so they can be unit-tested directly.
 
 import type { EventItem } from "./types";
+import { addDays, differenceInCalendarDays, startOfDay } from "date-fns";
 
 /**
  * 该事件对“我”而言是否应显示为灰色“忙碌”。
@@ -97,36 +98,36 @@ export function nextHalfHour(from: Date = new Date()): Date {
  * FullCalendar drop/resize 回调 → localUpdate 补丁（C02）。
  *
  * 规则：
- *  - 计时事件拖到全天区时 info.event.end 为 null，且不得沿用上一日期的旧结束点；
- *    转全天按覆盖的自然日计算（开始日 00:00 至次日 00:00，排他结束）。
- *  - 同类移动缺结束时间时保留原持续时间；原时长非法时用 30 分钟兜底。
+ *  - 全天用本地自然日计数，结束日排他，跨夏令时也保持午夜边界。
+ *  - 缺结束时计时事件保留时长，全天转计时或旧时长非法时默认 30 分钟。
  *  - 结果必须满足 start < end，否则返回 null，由调用方 revert。
  */
 export function calendarDropPatch(
   info: { event?: { start?: Date | null; end?: Date | null; allDay?: boolean } },
   ev: Pick<EventItem, "start_time" | "end_time" | "all_day">
 ): { start_time: string; end_time: string; all_day: boolean } | null {
-  const start = info?.event?.start ? new Date(info.event.start) : new Date(ev.start_time);
+  if (!info?.event?.start) return null;
+  const start = new Date(info.event.start);
   if (isNaN(start.getTime())) return null;
-  const becameAllDay = Boolean(info?.event?.allDay);
+  const allDay = info.event.allDay ?? ev.all_day;
+  const oldStart = new Date(ev.start_time);
+  const oldEnd = new Date(ev.end_time);
   let end: Date;
-  if (info?.event?.end) {
+  if (info.event.end) {
     end = new Date(info.event.end);
-  } else if (becameAllDay && !ev.all_day) {
-    // 计时 → 全天：按覆盖的自然日，结束为次日零点（排他）
-    end = new Date(start);
-    end.setDate(end.getDate() + 1);
-    end.setHours(0, 0, 0, 0);
+  } else if (allDay) {
+    const days = oldEnd > oldStart
+      ? differenceInCalendarDays(oldEnd.getTime() - 1, oldStart) + 1
+      : 1;
+    end = addDays(startOfDay(start), days);
   } else {
-    const oldStart = new Date(ev.start_time);
-    const oldEnd = new Date(ev.end_time);
-    const duration = oldEnd.getTime() - oldStart.getTime();
+    const duration = ev.all_day ? 0 : oldEnd.getTime() - oldStart.getTime();
     end = new Date(start.getTime() + (duration > 0 ? duration : 30 * 60 * 1000));
   }
   if (isNaN(end.getTime()) || end <= start) return null;
   return {
-    start_time: start.toISOString(),
-    end_time: end.toISOString(),
-    all_day: becameAllDay || Boolean(ev.all_day),
+    start_time: (allDay ? startOfDay(start) : start).toISOString(),
+    end_time: (allDay ? addDays(startOfDay(end.getTime() - 1), 1) : end).toISOString(),
+    all_day: allDay,
   };
 }

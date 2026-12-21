@@ -22,6 +22,7 @@ async function callWindow(label: string, action: "show" | "hide"): Promise<boole
     if (!win) return false;
     if (action === "show") {
       await win.show();
+      await win.unminimize();
       await win.setFocus();
     } else {
       await win.hide();

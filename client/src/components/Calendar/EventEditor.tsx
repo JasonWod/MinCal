@@ -1,6 +1,9 @@
-import { ColorSwatch } from "../ColorSwatch";
+import { ColorSwatch, colorForeground } from "../ColorSwatch";
+import { EVENT_COLORS as COLORS, eventColorKey, eventColor } from "../../lib/eventColors";
 import { useEffect, useRef, useState } from "react";
 import type { EventItem } from "../../lib/types";
+import { getServer } from "../../lib/api";
+import { sameEvent } from "../../sync/changes";
 import { useEventStore } from "../../stores/eventStore";
 import {
   isOwnerOf,
@@ -11,15 +14,6 @@ import {
 } from "../../lib/eventUtils";
 import { X, Trash2, Lock } from "lucide-react";
 import { useDialog } from "../../hooks/useDialog";
-
-const COLORS = [
-  { key: "blue", value: "#4F46E5" },
-  { key: "green", value: "#10B981" },
-  { key: "orange", value: "#F59E0B" },
-  { key: "purple", value: "#8B5CF6" },
-  { key: "red", value: "#EF4444" },
-  { key: "pink", value: "#EC4899" },
-];
 
 /** 编辑器目标：新建（带草稿默认值）或编辑既有事件 */
 export type EditorTarget =
@@ -32,6 +26,18 @@ const inputStyle = {
   color: "var(--text-primary)",
 } as const;
 
+const fieldLabels = {
+  title: "标题", location: "地点", description: "描述", color: "颜色", visibility: "可见性",
+};
+
+function timeLabel(event: Pick<EventItem, "start_time" | "end_time" | "all_day">) {
+  const start = toLocalInput(event.start_time);
+  const end = toLocalInput(event.end_time);
+  return event.all_day
+    ? `全天 ${start.slice(0, 10)} 至 ${toLocalInput(new Date(Date.parse(event.end_time) - 1).toISOString()).slice(0, 10)}`
+    : `${start.replace("T", " ")} 至 ${end.replace("T", " ")}`;
+}
+
 export function EventEditor({
   target,
   onClose,
@@ -39,18 +45,24 @@ export function EventEditor({
   target: EditorTarget;
   onClose: () => void;
 }) {
-  const { localCreate, localUpdate, localDelete, selfId } = useEventStore();
-  const isCreate = target.mode === "create";
-  const existing = target.mode === "edit" ? target.event : null;
-  const draft = target.mode === "create" ? target.draft ?? {} : target.event;
+  const { localCreate, localUpdate, localDelete, selfId, events } = useEventStore();
+  // 表单和比较基准必须来自同一份打开时快照，不能随同步刷新而前移。
+  const opened = useRef({ target, selfId, server: getServer() }).current;
+  const isCreate = opened.target.mode === "create";
+  const existing = opened.target.mode === "edit" ? opened.target.event : null;
+  const draft = existing ?? (opened.target.mode === "create" ? opened.target.draft ?? {} : {});
+  const accountChanged = opened.selfId !== selfId || opened.server !== getServer();
+  const latest = existing ? events.find((e) => e.id === existing.id && !e.deleted) : null;
 
   // 单机模式下 selfId === "local"，本地事件 owner_id 也是 "local" → 一定可编辑。
-  const isOwner = isCreate || isOwnerOf(existing!, selfId);
+  const isOwner = !accountChanged && (isCreate || isOwnerOf(existing!, selfId));
+  const removed = isOwner && existing && !latest;
+  const composing = useRef(false);
 
   const [title, setTitle] = useState(draft.title ?? "");
   const [location, setLocation] = useState(draft.location ?? "");
   const [description, setDescription] = useState(draft.description ?? "");
-  const [color, setColor] = useState(draft.color ?? "blue");
+  const [color, setColor] = useState(() => eventColorKey(draft.color ?? (isCreate ? useEventStore.getState().localUser.color : "blue")));
   const [visibility, setVisibility] = useState<EventItem["visibility"]>(
     draft.visibility ?? "busy"
   );
@@ -58,15 +70,15 @@ export function EventEditor({
   // 新建时若调用方没给默认时间，兜底为“下一个整点半 + 30 分钟”，
   // 避免出现空时间导致“点创建没反应”。
   const fallbackStart = nextHalfHour().toISOString();
-  const fallbackEnd = new Date(new Date(fallbackStart).getTime() + 30 * 60 * 1000).toISOString();
   const initStart = draft.start_time || fallbackStart;
-  const initEnd = draft.end_time || fallbackEnd;
   const [startStr, setStartStr] = useState(() => toLocalInput(initStart));
   const [endStr, setEndStr] = useState(() => {
-    if (!existing?.all_day) return toLocalInput(initEnd);
-    const end = new Date(initEnd); end.setDate(end.getDate() - 1);
-    return toLocalInput(end.toISOString());
+    const end = draft.end_time ? Date.parse(draft.end_time) : Date.parse(initStart) + 30 * 60 * 1000;
+    if (!Number.isFinite(end)) return "";
+    return toLocalInput(new Date(allDay ? end - 1 : end).toISOString());
   });
+  const initialTime = useRef({ allDay, startStr, endStr }).current;
+  const [review, setReview] = useState<{ event: EventItem; differences: string[] } | null>(null);
   const [error, setError] = useState("");
   const [showDetails, setShowDetails] = useState(Boolean(draft.location || draft.description));
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -74,13 +86,10 @@ export function EventEditor({
   // C03：切换全天时保留原计时时段。记录最近一次非全天的起止值，
   // 反选全天时恢复；没有原计时值（新建）才用 09:00–09:30 兜底。
   const lastTimed = useRef<{ start: string; end: string } | null>(null);
-  useEffect(() => {
-    if (!allDay && startStr && endStr) lastTimed.current = { start: startStr, end: endStr };
-  }, [allDay, startStr, endStr]);
-
   const toggleAllDay = (checked: boolean) => {
     setAllDay(checked);
     if (checked) {
+      lastTimed.current = startStr && endStr ? { start: startStr, end: endStr } : null;
       // C03：原结束恰好为零点（排他）时，最后占用日是前一天，
       // 否则勾全天会把 15日23:30–16日00:00 变成覆盖 48 小时。
       const startDate = startStr.slice(0, 10);
@@ -93,11 +102,16 @@ export function EventEditor({
       }
     } else {
       const t = lastTimed.current;
-      if (t) { setStartStr(t.start); setEndStr(t.end); }
-      else {
-        setStartStr(`${startStr.slice(0, 10)}T09:00`);
-        setEndStr(`${endStr.slice(0, 10)}T09:30`);
+      // 仅恢复时刻，保留勾选全天期间对日期的修改。
+      const startDay = startStr.slice(0, 10);
+      let endDay = endStr.slice(0, 10);
+      if (endDay && t?.end.endsWith("T00:00") && t.end > t.start) {
+        const next = new Date(`${endDay}T00:00`);
+        next.setDate(next.getDate() + 1);
+        endDay = toLocalInput(next.toISOString()).slice(0, 10);
       }
+      setStartStr(startDay ? `${startDay}T${t?.start.slice(11) ?? "09:00"}` : "");
+      setEndStr(endDay ? `${endDay}T${t?.end.slice(11) ?? "09:30"}` : "");
     }
   };
 
@@ -123,8 +137,15 @@ export function EventEditor({
     if (!isCreate && el.value) el.select();
   }, [isCreate]);
 
-  const handleSave = async () => {
+  const handleSave = async (confirmed?: EventItem, asCopy = false) => {
     if (!isOwner || saving) return;
+    setError("");
+    setReview(null);
+    const state = useEventStore.getState();
+    if (opened.selfId !== state.selfId || opened.server !== getServer()) {
+      setError("账号或服务器已切换，请回到原账号后再保存。");
+      return;
+    }
     const trimmed = title.trim();
     if (!trimmed) {
       setError("请输入事件标题");
@@ -135,28 +156,66 @@ export function EventEditor({
     const endDate = new Date(`${endStr.slice(0, 10)}T00:00`);
     endDate.setDate(endDate.getDate() + 1);
     const endValue = allDay ? (isNaN(endDate.getTime()) ? "" : toLocalInput(endDate.toISOString())) : endStr;
-    const rangeErr = validateRange(startValue, endValue);
+    const timeChanged = !existing || allDay !== initialTime.allDay ||
+      startStr !== initialTime.startStr || endStr !== initialTime.endStr;
+    const rangeErr = timeChanged && validateRange(startValue, endValue);
     if (rangeErr) {
       setError(rangeErr);
       return;
     }
-    const payload: Record<string, unknown> = {
+    // 只改标题时保留原始秒数、时区及全天边界，避免分钟精度的输入框改写它们。
+    const time = {
+      all_day: allDay,
+      start_time: timeChanged ? fromLocalInput(startValue) : existing!.start_time,
+      end_time: timeChanged ? fromLocalInput(endValue) : existing!.end_time,
+    };
+    const fields = {
       title: trimmed,
       location: location.trim(),
       description: description.trim(),
       color,
       visibility,
-      all_day: allDay,
-      start_time: fromLocalInput(startValue),
-      end_time: fromLocalInput(endValue),
     };
     setSaving(true);
     try {
-      if (isCreate) await localCreate(payload);
-      else await localUpdate(existing!.id, payload);
+      const current = state.events.find((e) => e.id === existing?.id && !e.deleted);
+      if (!existing || (asCopy && !current)) {
+        await localCreate({ ...fields, ...time });
+      } else {
+        if (!current || asCopy || current.owner_id !== existing.owner_id) {
+          setError("日程状态已变化，草稿已保留，请重新核对。");
+          return;
+        }
+        const patch: Record<string, unknown> = {};
+        const differences: string[] = [];
+        for (const key of Object.keys(fieldLabels) as (keyof typeof fieldLabels)[]) {
+          const before = key === "color" ? eventColorKey(existing.color) : existing[key] ?? "";
+          const now = key === "color" ? eventColorKey(current.color) : current[key] ?? "";
+          if (fields[key] === before.trim() || fields[key] === now) continue;
+          patch[key] = fields[key];
+          if (before !== now) differences.push(`${fieldLabels[key]}已改为「${now || "空"}」，你的修改为「${fields[key] || "空"}」`);
+        }
+        // 起止和全天标记作为整体校验，不能把两次独立移动拼成一个时段。
+        if (timeChanged) {
+          const matchesCurrent = (value: typeof time) => value.all_day === current.all_day &&
+            Date.parse(value.start_time) === Date.parse(current.start_time) &&
+            Date.parse(value.end_time) === Date.parse(current.end_time);
+          if (!matchesCurrent(time)) {
+            Object.assign(patch, time);
+            if (!matchesCurrent(existing)) differences.push(`时间已改为「${timeLabel(current)}」，你的修改为「${timeLabel(time)}」`);
+          }
+        }
+        if (differences.length && (!confirmed || !sameEvent(current, confirmed))) {
+          setReview({ event: current, differences });
+          return;
+        }
+        if (Object.keys(patch).length) await localUpdate(existing.id, patch, current);
+      }
       onClose();
-    } catch {
-      setError("保存失败，请检查设备存储空间后重试。输入内容已保留。");
+    } catch (cause) {
+      const reason = cause instanceof Error && /日程|账号|服务器/.test(cause.message)
+        ? cause.message : "请检查设备存储空间后重试";
+      setError(`保存失败，${reason}。输入内容已保留。`);
     } finally { setSaving(false); }
   };
 
@@ -167,8 +226,11 @@ export function EventEditor({
       return;
     }
     setSaving(true);
-    try { await localDelete(existing.id); onClose(); }
-    catch { setError("删除失败，请重试。"); }
+    try { await localDelete(existing.id, existing); onClose(); }
+    catch {
+      setConfirmDelete(false);
+      setError("删除失败，请确认日程是否已被修改或删除，重新打开后再试。");
+    }
     finally { setSaving(false); }
   };
 
@@ -192,6 +254,12 @@ export function EventEditor({
           border: "1px solid var(--border)",
         }}
         onClick={(e) => e.stopPropagation()}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        onKeyDownCapture={(e) => {
+          if (composing.current && (e.key === "Escape" || e.key === "Enter")) e.stopPropagation();
+        }}
+        onChangeCapture={() => setReview(null)}
       >
         {/* Header */}
         <div className="shrink-0 flex items-center justify-between px-4 pt-4 pb-3">
@@ -222,7 +290,7 @@ export function EventEditor({
             style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
           >
             <Lock size={12} />
-            只读：这是其他同事的日程，仅创建者可以修改
+            {accountChanged ? "账号或服务器已切换，请回到原账号后继续编辑。" : "只读：这是其他同事的日程，仅创建者可以修改"}
           </div>
         )}
 
@@ -350,15 +418,15 @@ export function EventEditor({
                   label={`颜色 ${c.key}`}
                   selected={color === c.key}
                   disabled={!isOwner || saving}
-                  onClick={() => setColor(c.key)}
+                  onClick={() => { setReview(null); setColor(c.key); }}
                 />
               ))}
             </div>
             <div
               className="flex-1 h-8 rounded-lg flex items-center justify-center text-xs font-medium"
               style={{
-                background: COLORS.find((c) => c.key === color)?.value || COLORS[0].value,
-                color: "#fff",
+                background: eventColor(color),
+                color: colorForeground(eventColor(color)),
               }}
             >
               预览
@@ -378,8 +446,9 @@ export function EventEditor({
                 <button
                   key={v}
                   aria-pressed={visibility === v}
+                  disabled={saving}
                   className={visibility === v ? "active" : ""}
-                  onClick={() => setVisibility(v)}
+                  onClick={() => { setReview(null); setVisibility(v); }}
                 >
                   {v === "private" ? "私有" : v === "busy" ? "忙碌" : "公开"}
                 </button>
@@ -398,6 +467,21 @@ export function EventEditor({
           </div>
         )}
 
+        {removed && (
+          <div role="alert">
+            <p>原日程已删除，草稿已保留。</p>
+            <button disabled={saving} onClick={() => void handleSave(undefined, true)}>另存为新日程</button>
+            <button disabled={saving} onClick={onClose}>放弃我的修改</button>
+          </div>
+        )}
+        {review && isOwner && latest && (
+          <div role="alert">
+            <p>编辑期间日程已更新，请核对以下差异。</p>
+            {review.differences.map((line) => <p key={line}>{line}</p>)}
+            <button disabled={saving} onClick={() => void handleSave(review.event)}>保留我的修改</button>
+            <button disabled={saving} onClick={() => setReview(null)}>继续编辑</button>
+          </div>
+        )}
         {error && (
           <div role="alert"
             className="text-xs px-2.5 py-1.5 rounded-lg"
@@ -410,7 +494,7 @@ export function EventEditor({
         </div>
         {/* Keep primary actions visible even when expanded content needs scrolling. */}
         <div className="shrink-0 flex gap-2 px-4 py-3 border-t" style={{ borderColor: "var(--border)" }}>
-          {isOwner && existing && (
+          {isOwner && existing && !removed && (
             <button
               className="py-2 px-3 rounded-lg text-xs pressable"
               style={{
@@ -435,10 +519,10 @@ export function EventEditor({
             className="flex-1 py-2 rounded-lg text-xs font-medium pressable"
             style={{
               background: isOwner ? "var(--accent)" : "var(--bg-tertiary)",
-              color: isOwner ? "#fff" : "var(--text-tertiary)",
+              color: isOwner ? "var(--on-accent)" : "var(--text-tertiary)",
             }}
-            disabled={!isOwner || saving}
-            onClick={handleSave}
+            disabled={!isOwner || saving || !!removed}
+            onClick={() => void handleSave()}
           >
             {saving ? "保存中…" : isCreate ? "创建" : "保存"}
           </button>

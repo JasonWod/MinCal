@@ -5,11 +5,16 @@
 // 这类设备偏好没有跨设备合并语义，写进去反而会造成冲突噪音）。
 
 export type ThemeChoice = "default" | "light" | "dark";
+export type MaterialChoice = "auto" | "glass" | "solid";
+export interface Appearance {
+  theme: ThemeChoice;
+  material: MaterialChoice;
+  reduceMotion: boolean;
+}
 
-interface WorkspacePrefs {
+interface WorkspacePrefs extends Appearance {
   workspace_id: string;
   device_label: string;
-  theme: ThemeChoice;
 }
 
 const KEY = "mincal_workspace";
@@ -48,6 +53,8 @@ function load(): WorkspacePrefs {
         return {
           workspace_id: p.workspace_id,
           device_label: p.device_label,
+          material: p.material === "solid" || p.material === "glass" ? p.material : "auto",
+          reduceMotion: p.reduceMotion === true,
           theme: THEMES.includes(p.theme as ThemeChoice) ? (p.theme as ThemeChoice) : "default",
         };
       }
@@ -59,6 +66,8 @@ function load(): WorkspacePrefs {
     workspace_id: generateUuid(),
     device_label: `设备-${randomSuffix()}`,
     theme: "default",
+    material: "auto",
+    reduceMotion: false,
   };
   save(prefs);
   return prefs;
@@ -90,24 +99,51 @@ export function getTheme(): ThemeChoice {
   return load().theme;
 }
 
-export function setTheme(theme: ThemeChoice): void {
-  save({ ...load(), theme });
-  applyTheme(theme);
+export function getAppearance(): Appearance {
+  const { theme, material, reduceMotion } = load();
+  return { theme, material, reduceMotion };
 }
 
-/** 把主题写到 <html data-theme>。只留钩子不做样式，视觉重构由后续 mission 接管。 */
-export function applyTheme(theme: ThemeChoice = getTheme()): void {
-  try {
-    document.documentElement.setAttribute("data-theme", theme);
-  } catch {
-    /* 非浏览器环境忽略 */
-  }
+function applyAppearance({ theme, material, reduceMotion }: Appearance) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.classList.toggle("dark", theme === "dark" ||
+    (theme === "default" && window.matchMedia?.("(prefers-color-scheme: dark)").matches));
+  root.dataset.material = material;
+  root.dataset.motion = reduceMotion ? "reduced" : "system";
+}
+
+export function setAppearance(value: Partial<Appearance>) {
+  const next = { ...load(), ...value };
+  save(next);
+  applyAppearance(next);
+}
+
+export function setTheme(theme: ThemeChoice): void {
+  setAppearance({ theme });
+}
+
+export function observeAppearance(onChange?: (appearance: Appearance) => void) {
+  const scheme = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const refresh = () => {
+    const appearance = getAppearance();
+    applyAppearance(appearance);
+    onChange?.(appearance);
+  };
+  const storage = (event: StorageEvent) => {
+    if (event.key === KEY || event.key === null) refresh();
+  };
+  refresh();
+  scheme?.addEventListener("change", refresh);
+  window.addEventListener("storage", storage);
+  return () => {
+    scheme?.removeEventListener("change", refresh);
+    window.removeEventListener("storage", storage);
+  };
 }
 
 /** eventStore 建立 WebSocket 同步连接时附加的身份参数。 */
 export function syncIdentityQuery(): string {
   return `workspace_id=${encodeURIComponent(getWorkspaceId())}&device_label=${encodeURIComponent(getDeviceLabel())}`;
 }
-
-// 模块加载即应用一次主题（后续视觉重构可监听 data-theme）。
-applyTheme();

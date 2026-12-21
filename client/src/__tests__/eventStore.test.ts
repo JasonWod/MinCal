@@ -102,7 +102,7 @@ describe("eventStore 单机模式（无服务器、无账号）", async () => {
   });
 
   it("开启同步后本地变更会推送到服务器队列", async () => {
-    useEventStore.setState({ syncEnabled: true });
+    useEventStore.getState().setUser({ id: "u1", display_name: "U", username: "u", timezone: "UTC", color: "blue" });
     const spy = vi.spyOn(useEventStore.getState(), "pushLocalChange").mockImplementation(() => {});
     await useEventStore.getState().localCreate({
       title: "同步事件",

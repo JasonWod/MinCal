@@ -152,15 +152,37 @@ describe("calendarDropPatch（C02）", () => {
 
   it("计时事件拖至次日全天区（end 为 null）时按自然日计算，不沿用旧结束点", () => {
     const patch = calendarDropPatch(
-      { event: { start: new Date("2026-12-17T00:00:00+08:00"), end: null, allDay: true } },
+      { event: { start: new Date(2026, 11, 17), end: null, allDay: true } },
       timed
     );
     expect(patch).not.toBeNull();
     expect(patch!.all_day).toBe(true);
-    expect(patch!.start_time).toBe("2026-12-16T16:00:00.000Z");
+    expect(patch!.start_time).toBe(new Date(2026, 11, 17).toISOString());
     // 结束为次日零点（排他），绝不能回退到上一日期的旧结束点
-    expect(patch!.end_time).toBe("2026-12-17T16:00:00.000Z");
+    expect(patch!.end_time).toBe(new Date(2026, 11, 18).toISOString());
     expect(new Date(patch!.end_time).getTime()).toBeGreaterThan(new Date(patch!.start_time).getTime());
+  });
+
+  it("全天转计时显式关掉全天标记，缺省 30 分钟，优先采用给定结束时间", () => {
+    const original = { start_time: "2026-12-16T00:00", end_time: "2026-12-17T00:00", all_day: true };
+    const event = { start: new Date(2026, 11, 31, 23, 45), allDay: false, end: null };
+    expect(calendarDropPatch({ event }, original)).toEqual({
+      all_day: false, start_time: event.start.toISOString(), end_time: new Date(2027, 0, 1, 0, 15).toISOString(),
+    });
+    const end = new Date(2027, 0, 1, 1, 0);
+    expect(calendarDropPatch({ event: { ...event, end } }, original)).toEqual({
+      all_day: false, start_time: event.start.toISOString(), end_time: end.toISOString(),
+    });
+  });
+
+  it("全天跨年移动保留自然日数量；缺失开始或零时长拒绝写入", () => {
+    const original = { start_time: "2026-12-16T00:00", end_time: "2026-12-18T00:00", all_day: true };
+    const start = new Date(2026, 11, 31);
+    expect(calendarDropPatch({ event: { start, end: null } }, original)).toEqual({
+      all_day: true, start_time: start.toISOString(), end_time: new Date(2027, 0, 2).toISOString(),
+    });
+    expect(calendarDropPatch({ event: { start: null, end: null } }, original)).toBeNull();
+    expect(calendarDropPatch({ event: { start, end: start } }, original)).toBeNull();
   });
 
   it("同类移动缺结束时间时保留原持续时间", () => {

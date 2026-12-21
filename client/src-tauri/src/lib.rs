@@ -1,8 +1,9 @@
-use std::io::Write;
+use std::{io::Write, sync::Mutex};
+mod updates;
 use tauri::{
     menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Manager, WebviewWindow, Wry,
+    App, AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, Wry,
 };
 
 // ---------------------------------------------------------------------------
@@ -188,10 +189,19 @@ mod wv2 {
 pub mod app_config;
 pub mod secure_store;
 pub mod window_state;
+use window_state::WindowState;
+
+// 仅记录本次会话上一次自动定位的位置。发生手动拖动后，优先沿用仍可见的位置。
+#[derive(Default)]
+struct TrayAnchor(Mutex<Option<(i32, i32)>>);
 
 /// 保存主窗口当前位置/尺寸（US-002）。任何一步失败都只打日志，不影响主流程。
 fn persist_main_window_state(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        // Windows 可能为最小化窗口返回 (-32000, -32000)，勿覆盖正常尺寸。
+        if window.is_minimized().unwrap_or(true) || window.is_maximized().unwrap_or(true) {
+            return;
+        }
         if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
             save_position(pos.x, pos.y, size.width, size.height);
         }
@@ -230,15 +240,24 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         // 单实例（US-002）：二次启动时唤醒已有实例的主窗口，而不是再开一个进程
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            show_main(app);
         }));
-    let builder = secure_store::register(builder);
-    let builder = app_config::register(builder);
+    #[cfg(target_os = "windows")]
     let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Ready::default());
+    let builder = builder
+        // Builder 只有一个 invoke_handler，后一次设置会覆盖之前的命令。
+        .invoke_handler(tauri::generate_handler![
+            secure_store::secure_store,
+            updates::check_update,
+            updates::download_update,
+            updates::install_update,
+            app_config::get_config,
+            app_config::update_device_label,
+            app_config::update_theme
+        ])
+        .manage(TrayAnchor::default())
         .setup(|app: &mut App| {
             let has_icon = app.default_window_icon().is_some();
             log(&format!(
@@ -276,8 +295,8 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "toggle_popup" => toggle_window(app, "tray-popup"),
-                    "open_main" => show_window(app, "main"),
+                    "toggle_popup" => toggle_tray(app, None),
+                    "open_main" => show_main(app),
                     "quit" => {
                         // 退出前保存窗口位置（US-002），再真正终止进程
                         persist_main_window_state(app);
@@ -289,11 +308,12 @@ pub fn run() {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
+                        position,
                         ..
                     } = event
                     {
                         let app = tray.app_handle();
-                        toggle_window(app, "tray-popup");
+                        toggle_tray(app, Some(position));
                     }
                 });
             if let Some(icon) = app.default_window_icon().cloned() {
@@ -311,43 +331,12 @@ pub fn run() {
                 ));
             }
 
-            if let Some(window) = app.get_webview_window("tray-popup") {
-                position_near_tray(&window);
-            }
-
-            // --- 恢复主窗口位置/尺寸（US-002 D01）---
-            // 取主显示器 rect 做边界钳制：副屏断开或分辨率变化后，
-            // 旧坐标可能落在屏幕外，钳回主屏可见区域再显示。
-            if let Some(path) = window_state::state_path() {
-                if let Some(window) = app.get_webview_window("main") {
-                    if let Some(state) = window_state::load_state(&path) {
-                        if let Ok(Some(mon)) = window.primary_monitor() {
-                            let mp = mon.position();
-                            let ms = mon.size();
-                            let (cx, cy) = window_state::clamp_position(
-                                state.x,
-                                state.y,
-                                state.width,
-                                state.height,
-                                mp.x,
-                                mp.y,
-                                ms.width,
-                                ms.height,
-                            );
-                            let _ = window.set_position(tauri::Position::Physical(
-                                tauri::PhysicalPosition::new(cx, cy),
-                            ));
-                            let _ = window.set_size(tauri::Size::Physical(
-                                tauri::PhysicalSize::new(state.width, state.height),
-                            ));
-                            log(&format!(
-                                "window_state: restored ({},{}) {}x{} -> clamped ({},{})",
-                                state.x, state.y, state.width, state.height, cx, cy
-                            ));
-                        }
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(saved) =
+                    window_state::state_path().and_then(|path| window_state::load_state(&path))
+                {
+                    if let Err(error) = restore_main(&window, saved) {
+                        log(&format!("window_state: restore failed: {error}"));
                     }
                 }
             }
@@ -356,25 +345,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            match event {
-                tauri::WindowEvent::CloseRequested { api, .. } => {
+            // 普通关闭及 Alt+F4 只隐藏；退出由菜单显式请求。不能在 Destroyed
+            // 时读取已销毁窗口，更不能让托盘尺寸覆盖主窗口的恢复状态。
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if matches!(window.label(), "main" | "tray-popup") {
+                    api.prevent_close();
                     if window.label() == "main" {
-                        log("main window close requested -> save state, hide to tray");
-                        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size())
-                        {
-                            save_position(pos.x, pos.y, size.width, size.height);
-                        }
-                        api.prevent_close();
-                        let _ = window.hide();
+                        persist_main_window_state(window.app_handle());
                     }
+                    let _ = window.hide();
                 }
-                tauri::WindowEvent::Destroyed => {
-                    // 窗口销毁是最后一次保存机会（正常退出/被回收）
-                    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
-                        save_position(pos.x, pos.y, size.width, size.height);
-                    }
-                }
-                _ => {}
             }
         });
 
@@ -398,36 +378,120 @@ pub fn run() {
     }
 }
 
-fn toggle_window(app: &AppHandle, label: &str) {
-    if let Some(window) = app.get_webview_window(label) {
-        if window.is_visible().unwrap_or(false) {
+fn toggle_tray(app: &AppHandle, click: Option<PhysicalPosition<f64>>) {
+    if let Some(window) = app.get_webview_window("tray-popup") {
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
             let _ = window.hide();
         } else {
-            let _ = window.show();
-            let _ = window.set_focus();
+            if let Err(error) = position_near_tray(&window, click) {
+                log(&format!("tray position failed: {error}"));
+            }
+            show_restored(&window);
         }
     }
 }
 
-fn show_window(app: &AppHandle, label: &str) {
-    if let Some(window) = app.get_webview_window(label) {
-        let _ = window.show();
-        let _ = window.set_focus();
+fn show_restored(window: &WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Some(popup) = app.get_webview_window("tray-popup") {
+            let _ = popup.hide();
+        }
+        show_restored(&window);
     }
 }
 
-fn position_near_tray(window: &WebviewWindow) {
-    if let Some(monitor) = window.current_monitor().ok().flatten() {
-        let screen = monitor.size();
-        let scale = monitor.scale_factor();
-        let win = window.outer_size().unwrap_or(tauri::PhysicalSize {
-            width: 360,
-            height: 480,
-        });
-
-        let x = (screen.width as f64 / scale) as i32 - (win.width as i32) - 16;
-        let y = (screen.height as f64 / scale) as i32 - (win.height as i32) - 60;
-
-        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+fn work_area(monitor: &Monitor) -> WindowState {
+    let area = monitor.work_area();
+    WindowState {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
     }
+}
+
+fn restore_main(window: &WebviewWindow, saved: WindowState) -> tauri::Result<()> {
+    if saved.width == 0 || saved.height == 0 {
+        return Ok(());
+    }
+    let monitor = window
+        .available_monitors()?
+        .into_iter()
+        .filter(|m| saved.overlap(work_area(m)) > 0)
+        .max_by_key(|m| saved.overlap(work_area(m)))
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return Ok(());
+    };
+    let area = work_area(&monitor);
+    let target = saved.fit(area);
+    window.set_position(PhysicalPosition::new(target.x, target.y))?;
+    // 先移动到目标屏，再按该屏实际标题栏和外框尺寸恢复客户区。
+    let outer = window.outer_size()?;
+    let inner = window.inner_size()?;
+    let frame = (
+        outer.width.saturating_sub(inner.width),
+        outer.height.saturating_sub(inner.height),
+    );
+    let (width, height) = target.inner_size(frame);
+    window.set_size(PhysicalSize::new(width, height))?;
+    // 系统/配置的最小尺寸可能令实际外框比请求的大，再钳制一次。
+    let actual = window.outer_size()?;
+    let visible = WindowState {
+        width: actual.width,
+        height: actual.height,
+        ..target
+    }
+    .fit(area);
+    window.set_position(PhysicalPosition::new(visible.x, visible.y))
+}
+
+fn position_near_tray(
+    window: &WebviewWindow,
+    click: Option<PhysicalPosition<f64>>,
+) -> tauri::Result<()> {
+    let point = click.or_else(|| window.cursor_position().ok());
+    let monitor = point
+        .and_then(|p| window.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return Ok(());
+    };
+    let logical = window
+        .app_handle()
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == window.label())
+        .map(|config| (config.width, config.height))
+        .unwrap_or((360.0, 480.0));
+    let anchor = window.state::<TrayAnchor>();
+    let previous = anchor.0.lock().ok().and_then(|guard| *guard);
+    let dragged = previous.and_then(|last| {
+        let p = window.outer_position().ok()?;
+        ((p.x, p.y) != last).then_some((p.x, p.y))
+    });
+    let point = point.map(|p| (p.x.round() as i32, p.y.round() as i32));
+    let area = work_area(&monitor);
+    let bounds = window_state::tray_bounds(area, monitor.scale_factor(), logical, point, dragged);
+    window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
+    window.set_size(PhysicalSize::new(bounds.width, bounds.height))?;
+    // 跨屏时系统可能自动调整位置，尺寸更新后再固定最终物理坐标。
+    window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
+    if dragged != Some((bounds.x, bounds.y)) {
+        if let Ok(mut guard) = anchor.0.lock() {
+            *guard = Some((bounds.x, bounds.y));
+        }
+    }
+    Ok(())
 }

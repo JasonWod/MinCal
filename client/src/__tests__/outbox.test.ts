@@ -1,158 +1,150 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { useEventStore } from "../stores/eventStore";
-import * as outbox from "../sync/outbox";
-import * as api from "../lib/api";
+import * as db from "../lib/localStore";
+import { accountScope, changeOutbox, queued, readOutbox, getDroppedCount } from "../sync/outbox";
+import { acknowledge, applyPull, chooseVersion } from "../sync/changes";
+import type { EventItem } from "../lib/types";
 
-const draft = {
-  title: "测试日程",
-  start_time: "2027-02-12T10:00:00Z",
-  end_time: "2027-02-12T11:00:00Z",
+const server = "https://calendar.test";
+const scope = accountScope(server, "u1");
+const event: EventItem = {
+  id: "e1", owner_id: "u1", title: "周会", visibility: "busy", version: 7, all_day: false,
+  start_time: "2027-02-12T10:00:00Z", end_time: "2027-02-12T11:00:00Z",
+  created_at: "2027-02-12T10:00:00Z", updated_at: "2027-02-12T10:00:00Z",
 };
+const ignore = () => {};
+const first = queued("update", {id: event.id, title: event.title, version: 6});
+const ack = {id: event.id, status: "updated", version: 51};
 
-/** 跨一个宏任务，等 localCreate 自动触发的 syncNow 彻底跑完（微任务全部排空） */
-const settle = () => new Promise((r) => setTimeout(r, 0));
+async function seed() {
+  await changeOutbox(scope, d => {
+    d.events.set(event.id, event);
+    d.pending.push(first);
+  }, ignore);
+}
 
-beforeEach(() => {
-  outbox.setOutboxLimit(outbox.DEFAULT_OUTBOX_LIMIT);
-  useEventStore.setState({ droppedCount: 0 });
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-describe("outbox 持久化与恢复（US-009）", () => {
-  it("localCreate/localUpdate/localDelete 都写入 mincal_outbox", async () => {
-    await useEventStore.getState().localCreate(draft);
+describe("工作区事务与升级", () => {
+  it("本机日程保存与删除均不生成跨账号的待发记录", async () => {
+    const store = useEventStore.getState();
+    await store.localCreate({ ...event });
     const id = useEventStore.getState().events[0].id;
-    await useEventStore.getState().localUpdate(id, { title: "改名" });
-    await useEventStore.getState().localDelete(id);
-    const stored = JSON.parse(localStorage.getItem("mincal_outbox") || "{}");
-    expect(stored.items.map((e: { op: string }) => e.op)).toEqual(["create", "update", "delete"]);
+    await store.localUpdate(id, {title: "改名"});
+    expect((await readOutbox(db.LOCAL_SCOPE)).events.get(id)?.title).toBe("改名");
+    await store.localDelete(id);
+    expect((await readOutbox(db.LOCAL_SCOPE)).events.size).toBe(0);
+    expect((await readOutbox(db.LOCAL_SCOPE)).pending).toEqual([]);
+    expect(localStorage.getItem("mincal_outbox")).toBeNull();
   });
 
-  it("重启后（模块重新加载）未同步操作可从 localStorage 恢复", async () => {
-    await useEventStore.getState().localCreate({ ...draft, title: "离线创建" });
-    expect(outbox.countOutbox()).toBe(1);
-    // 模拟重启：清掉模块缓存后重新加载，数据应仍从 localStorage 读回。
+  it("旧版按服务器与账号迁移一次，保留源数据，排除其他用户", async () => {
+    const key = "mincal_pending:" + server + ":u1";
+    const raw = JSON.stringify([{op: first.op, data: first.data}]);
+    localStorage.setItem(key, raw);
+    await db.putAllLocalEvents([event, {...event, id:"foreign", owner_id:"u2"}]);
+    expect((await readOutbox(scope)).pending).toHaveLength(1);
+    expect(Array.from((await readOutbox(scope)).events.keys())).toEqual(["e1"]);
+    expect((await readOutbox(accountScope(server, "u2"))).pending).toEqual([]);
+    expect((await readOutbox(accountScope(server + "/2", "u1"))).events.size).toBe(0);
+    expect((await readOutbox(db.LOCAL_SCOPE)).events.size).toBe(0);
+    await changeOutbox(scope, d => { d.pending = []; }, ignore);
     vi.resetModules();
     const fresh = await import("../sync/outbox");
-    const items = fresh.loadOutbox();
-    expect(items).toHaveLength(1);
-    expect((items[0].data as { title?: string }).title).toBe("离线创建");
-    expect(items[0].op).toBe("create");
-    expect(items[0].seq).toBe(1);
+    expect((await fresh.readOutbox(scope)).pending).toEqual([]);
+    expect(localStorage.getItem(key)).toBe(raw);
   });
 
-  it("超上限时丢弃最旧并累计 dropped，store 暴露 droppedCount", async () => {
-    outbox.setOutboxLimit(3);
-    for (let i = 1; i <= 5; i++) {
-      outbox.appendOutbox("update", { id: `e${i}`, title: `t${i}` });
-    }
-    expect(outbox.loadOutbox().map((e) => e.data.id)).toEqual(["e3", "e4", "e5"]);
-    expect(outbox.getDroppedCount()).toBe(2);
-    // store 侧：上限 1 时连续两次 localCreate，最旧一条被丢弃并计数。
-    outbox.clearOutbox();
-    useEventStore.setState({ droppedCount: 0 });
-    outbox.setOutboxLimit(1);
-    await useEventStore.getState().localCreate({ ...draft, title: "第一条" });
-    await useEventStore.getState().localCreate({ ...draft, title: "第二条" });
-    expect(outbox.countOutbox()).toBe(1);
-    expect(outbox.getDroppedCount()).toBe(1);
-    expect(useEventStore.getState().droppedCount).toBe(1);
-    expect((outbox.loadOutbox()[0].data as { title?: string }).title).toBe("第二条");
+  it("记录损坏时停止迁移，避免写入空队列覆盖", async () => {
+    const key = "mincal_pending:" + server + ":u1";
+    localStorage.setItem(key, "[{}]");
+    await expect(readOutbox(scope)).rejects.toThrow("旧版");
+    expect((await db.readWorkspace(scope))?.revision).toBe(0);
+    expect(localStorage.getItem(key)).toBe("[{}]");
   });
 
-  it("默认上限为 1000", () => {
-    expect(outbox.DEFAULT_OUTBOX_LIMIT).toBe(1000);
-    expect(outbox.getOutboxLimit()).toBe(1000);
-  });
-});
-
-describe("tombstone（US-009）", () => {
-  it("localDelete 产生 {op:'delete', deleted:true} 记录", async () => {
-    await useEventStore.getState().localCreate(draft);
-    const id = useEventStore.getState().events[0].id;
-    await useEventStore.getState().localDelete(id);
-    const entry = outbox.loadOutbox().find((e) => e.op === "delete");
-    expect(entry).toBeTruthy();
-    expect(entry!.deleted).toBe(true);
-    expect((entry!.data as { id?: string }).id).toBe(id);
+  it("超过旧上限仍完整保留，重启能恢复删除操作与历史丢弃计数", async () => {
+    localStorage.setItem("mincal_outbox", JSON.stringify({ dropped: 4 }));
+    await changeOutbox(scope, d => {
+      for (let i = 0; i <= 1000; i++) d.pending.push(queued("delete", { id: String(i), version: 3 }));
+    }, ignore);
+    vi.resetModules();
+    const restored = await (await import("../sync/outbox")).readOutbox(scope);
+    expect(restored.pending).toHaveLength(1001);
+    expect(restored.pending[0]).toMatchObject({op: "delete", data:{id:"0", version:3}});
+    expect(getDroppedCount()).toBe(4);
   });
 
-  it("localRestore 收到服务器覆盖时清除 tombstone 并恢复事件", async () => {
-    await useEventStore.getState().localCreate(draft);
-    const id = useEventStore.getState().events[0].id;
-    await useEventStore.getState().localDelete(id);
-    expect(useEventStore.getState().events).toHaveLength(0);
-    // 服务器仍持有该事件：以服务器为准恢复本地。
-    await useEventStore.getState().localRestore(id, {
-      title: "服务器版标题",
-      start_time: draft.start_time,
-      end_time: draft.end_time,
-      version: 3,
-    });
-    const event = useEventStore.getState().events.find((e) => e.id === id);
-    expect(event).toBeTruthy();
-    expect(event!.title).toBe("服务器版标题");
-    expect(event!.version).toBe(3);
-    expect(outbox.loadOutbox().some((e) => e.op === "delete" && (e.data as { id?: string }).id === id)).toBe(false);
-  });
-});
-
-describe("冲突表 mincal_conflicts（US-009）", () => {
-  it("push 返回 version 冲突时写入本地快照、服务器版本与时间戳", async () => {
-    api.setServer("https://calendar.example.test");
-    useEventStore.getState().setUser({
-      id: "u1",
-      username: "tester",
-      display_name: "测试用户",
-      timezone: "UTC",
-      color: "blue",
-    });
-    vi.spyOn(api.sync, "push").mockResolvedValue({
-      results: [{ id: "e1", status: "conflict", server_version: 7 }],
-    });
-    vi.spyOn(api.sync, "pull").mockResolvedValue({ events: [], version: 7 });
-    vi.stubGlobal("WebSocket", class {
-      readyState = 1;
-      close() {}
-    });
-    await useEventStore.getState().localCreate(draft);
-    await settle();
-    const records = outbox.loadConflicts();
-    expect(records).toHaveLength(1);
-    expect(records[0].op).toBe("create");
-    expect((records[0].localSnapshot as { title?: string }).title).toBe("测试日程");
-    expect(records[0].serverSnapshot.version).toBe(7);
-    expect(typeof records[0].at).toBe("number");
-    expect(localStorage.getItem("mincal_conflicts")).toBeTruthy();
+  it("写入失败时既不发布新状态，也不推进游标或移除队列", async () => {
+    await seed();
+    const publish = vi.fn();
+    const spy = vi.spyOn(db, "commitWorkspace").mockRejectedValueOnce(new Error("quota"));
+    try {
+      await expect(changeOutbox(scope, d => {
+        acknowledge(d, first, ack);
+        d.version = 55;
+      }, publish)).rejects.toThrow("quota");
+      expect(publish).not.toHaveBeenCalled();
+      expect(await readOutbox(scope)).toMatchObject({ pending:[first], version:0 });
+    } finally { spy.mockRestore(); }
   });
 
-  it("推送成功后从 outbox 出队；失败保留", async () => {
-    api.setServer("https://calendar.example.test");
-    useEventStore.getState().setUser({
-      id: "u1",
-      username: "tester",
-      display_name: "测试用户",
-      timezone: "UTC",
-      color: "blue",
-    });
-    vi.stubGlobal("WebSocket", class {
-      readyState = 1;
-      close() {}
-    });
-    vi.spyOn(api.sync, "pull").mockResolvedValue({ events: [], version: 5 });
-    // localCreate 自动触发首次推送：第一次返回 forbidden（失败保留）。
-    vi.spyOn(api.sync, "push")
-      .mockResolvedValueOnce({ results: [{ id: "e1", status: "forbidden" }] })
-      .mockResolvedValue({ results: [{ id: "e1", status: "created", version: 5 }] });
-    await useEventStore.getState().localCreate(draft);
-    await settle();
-    // 第一次推送失败：outbox 保留，等待重试。
-    expect(outbox.countOutbox()).toBe(1);
-    // 重试成功：推送成功的操作从 outbox 出队。
-    await useEventStore.getState().syncNow();
-    expect(outbox.countOutbox()).toBe(0);
+  it("过期窗口提交不会覆盖先写入的日程", async () => {
+    const stale = await readOutbox(scope);
+    await seed();
+    expect(await db.commitWorkspace(scope, stale.revision, "{}", [], ["e1"])).toBe(false);
+    expect((await readOutbox(scope)).events.get("e1")).toEqual(event);
+  });
+
+  it("旧回执只确认对应操作，重复回执不能删掉后续修改", async () => {
+    await seed();
+    await changeOutbox(scope, d => {
+      d.pending.push(queued("update", {id:"e1", title:"新标题", version:7}));
+      d.events.set("e1", {...event, title:"新标题"});
+      acknowledge(d, first, ack);
+      acknowledge(d, first, ack);
+    }, ignore);
+    const next = await readOutbox(scope);
+    expect(next.pending).toHaveLength(1);
+    expect(next.pending[0].data.version).toBe(51);
+    expect(next.events.get("e1")?.title).toBe("新标题");
+  });
+
+  it("不匹配的回执保留待发项，正确回执才允许出队", async () => {
+    await seed();
+    await expect(changeOutbox(scope, d => acknowledge(d, first, {...ack,id:"bad"}), ignore)).rejects.toThrow();
+    expect((await readOutbox(scope)).pending).toEqual([first]);
+    await changeOutbox(scope, d => acknowledge(d, first, ack), ignore);
+    expect((await readOutbox(scope)).pending).toEqual([]);
+  });
+
+  it("冲突双份内容与游标一起恢复，保留我的修改直到新回执落盘", async () => {
+    await seed();
+    const remote = {...event, title:"远端", version:43};
+    await changeOutbox(scope, d => {
+      acknowledge(d, first, {id:"e1",status:"conflict",server_version:43});
+      applyPull(d, {events:[remote],version:50}, "u1");
+    }, ignore);
+    vi.resetModules();
+    const restored = await (await import("../sync/outbox")).readOutbox(scope);
+    const [conflict] = restored.conflicts;
+    expect(conflict.localSnapshot).toEqual(event);
+    expect(conflict.serverSnapshot).toEqual(remote);
+    expect(restored.version).toBe(50);
+    await changeOutbox(scope, d => chooseVersion(d, conflict, "mine"), ignore);
+    const retry = await readOutbox(scope);
+    expect(retry.pending[0].data.version).toBe(43);
+    expect(retry.conflicts[0].retryOpId).toBe(retry.pending[0].opId);
+    await changeOutbox(scope, d => acknowledge(d, retry.pending[0], ack), ignore);
+    expect((await readOutbox(scope)).conflicts).toEqual([]);
+  });
+
+  it("选择服务器删除后清除本地事件及其所有待发项", async () => {
+    await seed();
+    await changeOutbox(scope, d => {
+      acknowledge(d, first, {id:"e1", status:"not_found"});
+      chooseVersion(d, d.conflicts[0], "server");
+    }, ignore);
+    const next = await readOutbox(scope);
+    expect(next.events.size).toBe(0);
+    expect(next.pending).toEqual([]);
   });
 });

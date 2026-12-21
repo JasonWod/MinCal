@@ -47,7 +47,11 @@ async function deriveKey(): Promise<CryptoKey | null> {
   const subtle = getSubtle();
   if (!subtle) return null;
   const enc = new TextEncoder();
-  const baseKey = await subtle.importKey("raw", enc.encode(getOrCreateFingerprint()), "PBKDF2", false, ["deriveKey"]);
+  // 两个窗口首次启动时，必须读取同一个已经持久化的设备标识。
+  const fingerprint = typeof navigator !== "undefined" && navigator.locks?.request
+    ? await navigator.locks.request("mincal-device-init", getOrCreateFingerprint)
+    : getOrCreateFingerprint();
+  const baseKey = await subtle.importKey("raw", enc.encode(fingerprint), "PBKDF2", false, ["deriveKey"]);
   return subtle.deriveKey(
     { name: "PBKDF2", salt: enc.encode(DB_SALT), iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
     baseKey,

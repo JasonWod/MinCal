@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EventEditor } from "../components/Calendar/EventEditor";
 import { useEventStore } from "../stores/eventStore";
 import type { EventItem } from "../lib/types";
 
 afterEach(cleanup);
+afterEach(() => vi.restoreAllMocks());
 
 function makeEvent(over: Partial<EventItem> = {}): EventItem {
   return {
@@ -27,6 +28,120 @@ function makeEvent(over: Partial<EventItem> = {}): EventItem {
 }
 
 const titleInput = () => screen.getByLabelText("事件标题") as HTMLInputElement;
+
+describe("编辑期间的同步变化（C01）", () => {
+  async function startEditing() {
+    const opened = makeEvent({ version: 5, location: "甲", start_time: "2026-10-26T02:00:42.345Z" });
+    const onClose = vi.fn();
+    await useEventStore.getState().localRestore(opened.id, { ...opened });
+    render(<EventEditor target={{ mode: "edit", event: opened }} onClose={onClose} />);
+    fireEvent.change(titleInput(), { target: { value: "本地新标题" } });
+    return { opened, onClose };
+  }
+
+  it("仅提交改过的标题，保留最新地点、可见性和秒级时间", async () => {
+    const { opened, onClose } = await startEditing();
+    const current = { ...opened, version: 6, location: "乙", visibility: "private" as const };
+    await act(() => useEventStore.getState().localRestore(current.id, { ...current }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(useEventStore.getState().events[0]).toMatchObject({
+      title: "本地新标题", location: "乙", visibility: "private", start_time: opened.start_time,
+    });
+  });
+
+  it("同字段变化展示差异，确认前再次变化时须重新核对", async () => {
+    const { opened, onClose } = await startEditing();
+    const latest = { ...opened, version: 6, title: "对方标题" };
+    await act(() => useEventStore.getState().localRestore(latest.id, { ...latest }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByRole("alert").textContent).toContain("对方标题");
+    expect(onClose).not.toHaveBeenCalled();
+    const newer = { ...latest, version: 7, title: "再次修改", location: "丙" };
+    await act(() => useEventStore.getState().localRestore(newer.id, { ...newer }));
+    fireEvent.click(screen.getByRole("button", { name: "保留我的修改" }));
+    expect(screen.getByRole("alert").textContent).toContain("再次修改");
+    expect(useEventStore.getState().events[0]).toEqual(newer);
+    fireEvent.click(screen.getByRole("button", { name: "保留我的修改" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(useEventStore.getState().events[0]).toMatchObject({ title: "本地新标题", location: "丙" });
+  });
+
+  it("同一时段的起止分别被改动时不能自动拼接", async () => {
+    const { opened, onClose } = await startEditing();
+    fireEvent.change(screen.getByLabelText("开始时间"), { target: { value: "2026-10-25T19:30" } });
+    act(() => useEventStore.setState({ events: [{ ...opened, end_time: "2026-10-27T03:00:00Z" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByRole("alert").textContent).toContain("时间已改为");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("目标被删保留草稿，显式另存创建新 ID", async () => {
+    const { opened, onClose } = await startEditing();
+    await act(() => useEventStore.getState().localDelete(opened.id));
+    fireEvent.keyDown(titleInput(), { key: "Enter" });
+    expect(titleInput().value).toEqual("本地新标题");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(useEventStore.getState().events).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "另存为新日程" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    const [saved] = useEventStore.getState().events;
+    expect(saved.id).not.toBe(opened.id);
+    expect(saved.title).toBe("本地新标题");
+  });
+
+  it("删除二次确认之间内容被改动时拒绝删除", async () => {
+    const { opened, onClose } = await startEditing();
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    const changed = { ...opened, version: 6, title: "不能删" };
+    await act(() => useEventStore.getState().localRestore(changed.id, { ...changed }));
+    fireEvent.click(screen.getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("删除失败"));
+    expect(useEventStore.getState().events[0]).toEqual(changed);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("账号切换不允许把旧草稿另存给新账号", async () => {
+    const { onClose } = await startEditing();
+    act(() => useEventStore.setState({ events: [], selfId: "other" }));
+    expect(screen.getByText(/账号或服务器已切换/)).toBeTruthy();
+    expect(screen.queryByText("另存为新日程")).toBeNull();
+    expect(titleInput().disabled).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+it("跨闰日零点转全天只占一天，修改日期后切回计时保留时段（C03）", () => {
+  const event = makeEvent({ start_time: "2028-02-29T23:30", end_time: "2028-03-01T00:00" });
+  useEventStore.setState({ events: [event] });
+  render(<EventEditor target={{ mode: "edit", event }} onClose={vi.fn()} />);
+  const start = screen.getByLabelText("开始时间") as HTMLInputElement;
+  const end = screen.getByLabelText("结束时间") as HTMLInputElement;
+  fireEvent.click(screen.getByLabelText("全天"));
+  expect([start.value, end.value]).toEqual(["2028-02-29", "2028-02-29"]);
+  fireEvent.change(start, { target: { value: "2028-12-31" } });
+  fireEvent.change(end, { target: { value: "2028-12-31" } });
+  fireEvent.click(screen.getByLabelText("全天"));
+  expect([start.value, end.value]).toEqual(["2028-12-31T23:30", "2029-01-01T00:00"]);
+});
+
+it("输入法选词期间 Enter 和 Esc 均不处理，结束组合后再次回车才保存（C05）", async () => {
+  const onClose = vi.fn();
+  render(<EventEditor target={{ mode: "create" }} onClose={onClose} />);
+  fireEvent.change(titleInput(), { target: { value: "会议" } });
+  fireEvent.compositionStart(titleInput());
+  fireEvent.keyDown(titleInput(), { key: "Enter" });
+  fireEvent.keyDown(titleInput(), { key: "Escape" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(titleInput());
+  fireEvent.keyDown(titleInput(), { key: "Enter", isComposing: true });
+  fireEvent.keyDown(titleInput(), { key: "Enter", keyCode: 229 });
+  expect(screen.getByRole("button", { name: "创建" })).toBeTruthy();
+  fireEvent.keyDown(titleInput(), { key: "Enter" });
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(useEventStore.getState().events).toHaveLength(1);
+});
 
 describe("EventEditor 新建模式（回归：点“新增”无法录入文字）", () => {
   it("可以输入标题并创建成功", async () => {

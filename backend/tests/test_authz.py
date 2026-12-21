@@ -217,7 +217,9 @@ def test_if_match_invalid_type():
 def test_lww_stale_rules():
     assert lww_is_stale(3, 5) is True
     assert lww_is_stale(5, 5) is False
-    assert lww_is_stale(6, 5) is False
+    assert lww_is_stale(6, 5) is True
+    assert lww_is_stale(5.3, 5) is True
+    assert lww_is_stale(True, 1) is True
     # 回归 #3：None/0 一律判陈旧，防止离线旧数据覆盖服务端
     assert lww_is_stale(None, 5) is True
     assert lww_is_stale(0, 5) is True

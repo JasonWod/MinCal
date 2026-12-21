@@ -27,6 +27,18 @@ function App() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
   const initialized = useEventStore((s) => s.initialized);
+  const sessionChanged = useEventStore(s => s.sessionChanged);
+  useEffect(() => {
+    if (!sessionChanged) return;
+    // The other webview finished changing credentials. Never unload a form.
+    const timer = window.setInterval(() => {
+      if (!document.querySelector('[role="dialog"], .quick-create')) {
+        window.clearInterval(timer);
+        window.location.reload();
+      }
+    }, 350);
+    return () => window.clearInterval(timer);
+  }, [sessionChanged]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {

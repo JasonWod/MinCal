@@ -14,10 +14,11 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload
 
 from app.auth.deps import get_current_user, resolve_access_user
 from app.auth.jwt import decode_token
@@ -30,7 +31,7 @@ from app.authz import (
     payload_level,
     validate_time_range,
 )
-from app.db.init_db import next_version
+from app.db.init_db import EVENT_VERSIONS, lock_event_writes, next_version
 from app.db.models import Event, SyncCursor, User
 from app.db.policy import visible_to
 from app.db.session import get_db
@@ -139,21 +140,81 @@ def _coerce_dt(value, field: str) -> datetime:
 @router.post("/initial")
 async def initial_sync(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """全量同步：返回当前用户可见的所有事件与当前版本号。"""
+    # A sequence includes in-flight and rolled-back transactions. Select the
+    # committed high-water mark and rows in one statement, even for an empty
+    # calendar (e.g. the most recent change is a deletion).
+    watermark = select(func.coalesce(func.max(Event.version), 0).label("version")).subquery()
     results = await db.execute(
-        select(Event)
-        .options(selectinload(Event.owner))
-        .where(Event.deleted == False, visible_to(user.id))
+        select(Event, watermark.c.version)
+        .select_from(watermark)
+        .outerjoin(Event, and_(Event.deleted.is_(False), visible_to(user.id)))
+        .options(joinedload(Event.owner))
+        .execution_options(populate_existing=True)
         .order_by(Event.start_time)
     )
-    events = results.scalars().all()
-
-    ver_result = await db.execute(text("SELECT last_value FROM event_version_seq"))
-    max_ver = ver_result.scalar() or 0
-
+    rows = results.all()
     return {
-        "events": [mask_event_dict(serialize_event(e), user.id) for e in events],
-        "version": max_ver,
+        "events": [mask_event_dict(serialize_event(e), user.id) for e, _ in rows if e is not None],
+        "version": rows[0][1],
     }
+
+
+def _title(data: dict) -> str:
+    title = data.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise InvalidError("标题不能为空")
+    return title.strip()
+
+
+def _create_fields(data: dict) -> dict:
+    title = _title(data)
+    start = _coerce_dt(data.get("start_time"), "start_time")
+    end = _coerce_dt(data.get("end_time"), "end_time")
+    validate_time_range(start, end)
+    return {
+        "title": title,
+        "description": data.get("description"),
+        "start_time": start,
+        "end_time": end,
+        "location": data.get("location"),
+        "recurrence": data.get("recurrence"),
+        "reminder_min": data.get("reminder_min"),
+        "color": data.get("color"),
+        "visibility": normalize_visibility(data.get("visibility"), default="busy"),
+        "all_day": bool(data.get("all_day", False)),
+    }
+
+
+async def _create_batch(db: AsyncSession, user: User, changes: list[dict]):
+    """Avoid N round trips under the writer lock. A rejected batch rolls
+    back to its savepoint and uses the ordinary per-change path below.
+    """
+    rows = []
+    try:
+        for change in changes:
+            data = change.get("data") or {}
+            rows.append({
+                "id": parse_uuid(data["id"]) if data.get("id") else uuid_lib.uuid4(),
+                "owner_id": user.id,
+                "version": EVENT_VERSIONS.next_value(),
+                **_create_fields(data),
+            })
+        async with db.begin_nested():
+            stmt = insert(Event).values(rows).on_conflict_do_nothing(index_elements=[Event.id])
+            result = await db.execute(stmt.returning(Event))
+            inserted = {event.id: event for event in result.scalars()}
+    except (InvalidError, IntegrityError, DataError):
+        return None
+
+    results, broadcasts = [], []
+    for row in rows:
+        event = inserted.pop(row["id"], None)
+        if event is None:
+            results.append({"id": str(row["id"]), "status": "already_exists"})
+        else:
+            results.append({"id": str(event.id), "status": "created", "version": event.version})
+            broadcasts.append(("event_created", event))
+    return results, broadcasts
 
 
 async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tuple:
@@ -167,26 +228,11 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
             if existing.scalar_one_or_none() is not None:
                 # F-09：重复推送同一 create -> 幂等，不再撞主键
                 return {"id": str(event_id), "status": "already_exists"}, None
-        title = (data.get("title") or "").strip()
-        if not title:
-            raise InvalidError("标题不能为空")
-        start = _coerce_dt(data.get("start_time"), "start_time")
-        end = _coerce_dt(data.get("end_time"), "end_time")
-        validate_time_range(start, end)
         event = Event(
             id=event_id or uuid_lib.uuid4(),
             owner=user,
-            title=title,
-            description=data.get("description"),
-            start_time=start,
-            end_time=end,
-            location=data.get("location"),
-            recurrence=data.get("recurrence"),
-            reminder_min=data.get("reminder_min"),
-            color=data.get("color"),
-            visibility=normalize_visibility(data.get("visibility"), default="busy"),
-            all_day=bool(data.get("all_day", False)),
-            version=await next_version(),
+            **_create_fields(data),
+            version=await next_version(db),
         )
         db.add(event)
         await db.flush()
@@ -196,7 +242,8 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
         if event_id is None:
             raise InvalidError("update 缺少 id")
         result = await db.execute(
-            select(Event).options(selectinload(Event.owner)).where(Event.id == event_id)
+            select(Event).options(joinedload(Event.owner)).where(Event.id == event_id)
+            .execution_options(populate_existing=True)
         )
         event = result.scalar_one_or_none()
         if not event or event.deleted:
@@ -211,26 +258,24 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
         new_end = _coerce_dt(data["end_time"], "end_time") if "end_time" in data else event.end_time
         validate_time_range(new_start, new_end)
 
-        for field in ["title", "description", "location", "recurrence", "color", "all_day", "reminder_min"]:
+        for field in ["description", "location", "recurrence", "color", "all_day", "reminder_min"]:
             if field in data:
                 setattr(event, field, data[field])
         if "visibility" in data:
             event.visibility = normalize_visibility(data["visibility"])
         if "title" in data:
-            new_title = (data.get("title") or "").strip()
-            if not new_title:
-                raise InvalidError("标题不能为空")
-            event.title = new_title
+            event.title = _title(data)
         event.start_time = new_start
         event.end_time = new_end
-        event.version = await next_version()
+        event.version = await next_version(db)
         return {"id": str(event_id), "status": "updated", "version": event.version}, ("event_updated", event)
 
     if op == "delete":
         if event_id is None:
             raise InvalidError("delete 缺少 id")
         result = await db.execute(
-            select(Event).options(selectinload(Event.owner)).where(Event.id == event_id)
+            select(Event).options(joinedload(Event.owner)).where(Event.id == event_id)
+            .execution_options(populate_existing=True)
         )
         event = result.scalar_one_or_none()
         if not event:
@@ -239,8 +284,11 @@ async def _apply_change(db: AsyncSession, user: User, op: str, data: dict) -> tu
             return {"id": str(event_id), "status": "forbidden"}, None
         if event.deleted:
             return {"id": str(event_id), "status": "already_deleted"}, None
+        # Older clients may omit the base version when deleting.
+        if "version" in data and lww_is_stale(data["version"], event.version):
+            return {"id": str(event_id), "status": "conflict", "server_version": event.version}, None
         event.deleted = True
-        event.version = await next_version()
+        event.version = await next_version(db)
         return {"id": str(event_id), "status": "deleted", "version": event.version}, ("event_deleted", event_id)
 
     raise InvalidError(f"未知操作：{op!r}")
@@ -259,10 +307,24 @@ async def push_changes(
     """
     results = []
     pending_broadcasts = []
+    if changes:
+        await lock_event_writes(db)
+
+    # Bound the number of parameters in the multi-row INSERT.
+    if (1 < len(changes) <= 500
+            and all(c.get("op") == "create" and isinstance(c.get("data"), dict) for c in changes)
+            and db.get_bind().dialect.name == "postgresql"):
+        batch = await _create_batch(db, user, changes)
+        if batch is not None:
+            results, pending_broadcasts = batch
+            changes = []
 
     for change in changes:
         op = (change or {}).get("op", "update")
         data = (change or {}).get("data") or {}
+        if not isinstance(data, dict):
+            results.append({"id": None, "status": "invalid", "error": "data 必须是对象"})
+            continue
         try:
             async with db.begin_nested():
                 result, broadcast = await _apply_change(db, user, op, data)
@@ -274,21 +336,29 @@ async def push_changes(
                 pending_broadcasts.append(broadcast)
         except InvalidError as exc:
             results.append({"id": data.get("id"), "status": "invalid", "error": exc.message})
-        except IntegrityError:
+        except (IntegrityError, DataError):
             results.append({"id": data.get("id"), "status": "invalid", "error": "数据库约束冲突"})
 
+    # Materialize the final state once while the write lock is held. The
+    # session has expire_on_commit=False. No database connection is needed
+    # while awaiting slow sockets, and failed commits emit no notifications.
+    notifications = {}
+    if connected:
+        for change_type, payload in pending_broadcasts:
+            key = payload if change_type == "event_deleted" else payload.id
+            notifications[key] = (change_type, payload)
+        ids = [key for key, (kind, _) in notifications.items() if kind != "event_deleted"]
+        if ids:
+            rows = await db.execute(
+                select(Event).options(joinedload(Event.owner)).where(Event.id.in_(ids))
+                .execution_options(populate_existing=True)
+            )
+            for row in rows.scalars():
+                notifications[row.id] = (notifications[row.id][0], row)
+
     await db.commit()
-
-    # 提交成功后再广播，避免把未落库的数据通知给其他客户端。
-    # commit 会过期所有属性（含 onupdate 的 updated_at），序列化前必须重新加载，
-    # 否则访问过期属性触发同步懒加载，在 asyncpg 下抛 MissingGreenlet -> 500。
-    for change_type, payload in pending_broadcasts:
-        if change_type == "event_deleted":
-            await broadcast_change(payload, change_type, str(user.id))
-            continue
-        await db.refresh(payload)
+    for change_type, payload in notifications.values():
         await broadcast_change(payload, change_type, str(user.id))
-
     return {"results": results}
 
 
@@ -301,7 +371,8 @@ async def pull_changes(
     """增量拉取 version > since 的可见变更（含 tombstone）。"""
     results = await db.execute(
         select(Event)
-        .options(selectinload(Event.owner))
+        .options(joinedload(Event.owner))
+        .execution_options(populate_existing=True)
         .where(Event.version > since, visible_to(user.id))
         .order_by(Event.version)
     )
@@ -309,8 +380,14 @@ async def pull_changes(
 
     new_version = events[-1].version if events else since
     if new_version != since:
-        cursor = SyncCursor(user_id=user.id, last_event_ver=new_version)
-        await db.merge(cursor)  # B07：merge 是协程，漏 await 会产生未等待告警且进度不落库
+        # Diagnostic only. A slower device must neither race the first INSERT
+        # nor move the per-user high-water mark backwards.
+        cursor = insert(SyncCursor).values(user_id=user.id, last_event_ver=new_version)
+        await db.execute(cursor.on_conflict_do_update(
+            index_elements=[SyncCursor.user_id],
+            set_={"last_event_ver": new_version, "last_sync_at": func.now()},
+            where=SyncCursor.last_event_ver < new_version,
+        ))
         await db.commit()
 
     return {

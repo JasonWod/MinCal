@@ -33,7 +33,8 @@ const fetchMock = vi.fn(async (..._args: unknown[]) => ({
 }));
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  // fake-indexeddb 通过 setImmediate 调度事务，保持其正常运行。
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(new Date("2026-12-17T10:00:00Z"));
   MockWebSocket.instances = [];
   vi.stubGlobal("WebSocket", MockWebSocket);
@@ -41,9 +42,9 @@ beforeEach(() => {
   fetchMock.mockClear();
   api.setServer("http://test.example");
   api.setToken("tok");
+  useEventStore.getState().setUser({ id: "u1", username: "u", display_name: "U", timezone: "UTC", color: "#f00" });
   useEventStore.setState({
     syncEnabled: true,
-    currentUser: { id: "u1", username: "u", display_name: "U", timezone: "UTC", color: "#f00" },
     syncStatus: "synced",
     connectionState: "offline",
   });
@@ -132,6 +133,19 @@ describe("eventStore 连接状态迁移与重连", () => {
 });
 
 describe("焦点/可见性触发同步", () => {
+  it("收到另一窗口的工作区通知，紧接着聚焦和恢复可见仍只发起一次同步", async () => {
+    setupFocusSync();
+    const spy = vi.spyOn(useEventStore.getState(), "syncNow").mockResolvedValue(undefined);
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "mincal_workspace_changed",
+      newValue: JSON.stringify({scope: JSON.stringify([api.getServer(), "u1"]), revision: 2}),
+    }));
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await syncExecutor.drain();
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
   it("window focus 触发入队；5s 内重复触发被跳过；超过 5s 再次触发", async () => {
     useEventStore.setState({ syncEnabled: true });
     setupFocusSync(); // 重置去重时间戳并挂载监听

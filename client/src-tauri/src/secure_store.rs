@@ -43,7 +43,7 @@ fn write_atomic(path: &PathBuf, data: &HashMap<String, String>) -> std::io::Resu
 }
 
 #[tauri::command]
-fn secure_store(
+pub(crate) fn secure_store(
     app: tauri::AppHandle,
     op: String,
     payload: Option<HashMap<String, String>>,
@@ -71,8 +71,4 @@ fn secure_store(
         },
         other => Err(format!("未知的 secure_store 操作: {}", other)),
     }
-}
-
-pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    builder.invoke_handler(tauri::generate_handler![secure_store])
 }

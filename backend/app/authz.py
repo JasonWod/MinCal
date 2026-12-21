@@ -151,14 +151,11 @@ def if_match_conflicts(if_match, server_version) -> bool:
 
 
 def lww_is_stale(client_version, server_version) -> bool:
-    """Last-Write-Wins 判定：客户端版本低于服务端 -> 陈旧（保留服务端）。
-
-    保守策略：None/0/缺失版本号一律判陈旧，防止离线旧数据覆盖服务端新数据。
-    """
-    if client_version is None or client_version == 0:
+    """同步只接受当前事件的真实基线，不能用更大的全局游标覆盖事件。"""
+    if type(client_version) not in (int, str):
         return True
     try:
         client = int(client_version)
     except (TypeError, ValueError):
         return True
-    return client < int(server_version or 0)
+    return client <= 0 or client != int(server_version or 0)

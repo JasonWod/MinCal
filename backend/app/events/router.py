@@ -7,9 +7,9 @@
 """
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +26,7 @@ from app.authz import (
     resolve_owner_scope,
     validate_time_range,
 )
-from app.db.init_db import next_version
+from app.db.init_db import lock_event_writes, next_version
 from app.db.models import Event, EventAttendee, User
 from app.db.policy import visible_to
 from app.db.session import get_db
@@ -35,6 +35,24 @@ router = APIRouter(prefix="/events", tags=["events"])
 
 # 绝不允许通过通用字段赋值改写的列
 PROTECTED_FIELDS = frozenset({"id", "owner_id", "version", "deleted", "created_at", "updated_at"})
+
+
+def write_version(
+    query: Annotated[int | None, Query(alias="If-Match")] = None,
+    header: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> int | None:
+    """Honor numeric or quoted If-Match headers and older query clients."""
+    if header is None:
+        return query
+    value = header.strip()
+    if value.startswith('"') and value.endswith('"'):
+        value = value[1:-1]
+    if not value.isdecimal() or len(value) > 19:
+        raise HTTPException(422, "Invalid If-Match")
+    version = int(value)
+    if query is not None and query != version:
+        raise HTTPException(422, "Conflicting If-Match values")
+    return version
 
 
 def _clean_title(value: str) -> str:
@@ -195,6 +213,7 @@ async def create_event(
     user: User = Depends(get_current_user),
 ):
     event_id = uuid.uuid4()
+    await lock_event_writes(db)
     # F-10：先校验参与者，再落库（此前 attendees 被完全忽略）
     if data.attendees:
         await _replace_attendees(db, event_id, data.attendees, user.id)
@@ -212,7 +231,7 @@ async def create_event(
         color=data.color,
         visibility=data.visibility,
         all_day=data.all_day,
-        version=await next_version(),
+        version=await next_version(db),
     )
     db.add(event)
     await db.commit()
@@ -273,11 +292,13 @@ async def update_event(
     data: EventUpdate,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
-    if_match: Optional[int] = Query(None, alias="If-Match"),
+    if_match: Annotated[int | None, Depends(write_version)] = None,
 ):
     eid = parse_path_uuid(event_id)
+    await lock_event_writes(db)
     result = await db.execute(
         select(Event).options(selectinload(Event.owner)).where(Event.id == eid)
+        .execution_options(populate_existing=True)
     )
     event = result.scalar_one_or_none()
     if not event or event.deleted:
@@ -303,7 +324,7 @@ async def update_event(
     if "attendees" in changes:
         await _replace_attendees(db, eid, changes["attendees"], user.id)
 
-    event.version = await next_version()
+    event.version = await next_version(db)
     await db.commit()
     await db.refresh(event)
     return to_out(event, user.id)
@@ -314,15 +335,21 @@ async def delete_event(
     event_id: str,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
+    if_match: Annotated[int | None, Depends(write_version)] = None,
 ):
     eid = parse_path_uuid(event_id)
-    result = await db.execute(select(Event).where(Event.id == eid))
+    await lock_event_writes(db)
+    result = await db.execute(
+        select(Event).where(Event.id == eid).execution_options(populate_existing=True)
+    )
     event = result.scalar_one_or_none()
     if not event or event.deleted:
         raise HTTPException(404, "Not found")
     if not is_owner(event.owner_id, user.id):
         raise HTTPException(403, "Not your event")
 
+    if if_match_conflicts(if_match, event.version):
+        raise HTTPException(409, "Version conflict")
     event.deleted = True
-    event.version = await next_version()
+    event.version = await next_version(db)
     await db.commit()

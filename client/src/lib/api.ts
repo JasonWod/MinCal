@@ -42,7 +42,7 @@ export function getServer(): string {
 
 export function setToken(token: string) {
   accessToken = token;
-  void setCredential("mincal_token", token);
+  return setCredential("mincal_token", token);
 }
 
 export function getToken(): string {
@@ -54,7 +54,7 @@ export function getToken(): string {
 
 export function clearToken() {
   accessToken = "";
-  void clearCredentials();
+  return clearCredentials();
 }
 
 /** 启动时加载安全存储中的凭据（含旧版 localStorage 迁移）。App 启动时调用一次。 */

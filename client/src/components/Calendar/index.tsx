@@ -1,5 +1,4 @@
-import { colorForeground } from "../ColorSwatch";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import FullCalendarView from "@fullcalendar/react";
 import dayGrid from "@fullcalendar/daygrid";
 import timeGrid from "@fullcalendar/timegrid";
@@ -13,21 +12,21 @@ import { ContextMenuLayer } from "../ContextMenu";
 import { showContextMenu, eventMenuEntries, item, sep } from "../../stores/menuStore";
 import { isOtherBusy, isOwnerOf, nextHalfHour, calendarDropPatch } from "../../lib/eventUtils";
 import type { EventItem } from "../../lib/types";
-import { Plus, Settings as SettingsIcon, Users } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, Settings as SettingsIcon } from "lucide-react";
+import { eventColor, eventColorKey } from "../../lib/eventColors";
+import { SyncStatus, SyncAlert } from "../SyncStatus";
+import { UpdateNotice } from "../DesktopUpdate";
+import type { EventApi } from "@fullcalendar/core";
 
-const COLOR_MAP: Record<string, string> = {
-  blue: "#4F46E5",
-  green: "#10B981",
-  orange: "#F59E0B",
-  purple: "#8B5CF6",
-  red: "var(--danger)",
-  pink: "#EC4899",
-};
+const views = [["dayGridMonth", "月"], ["timeGridWeek", "周"], ["timeGridDay", "日"]] as const;
+const plugins = [dayGrid, timeGrid, interaction];
+const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+type TimeChange = { event: EventApi; oldEvent?: EventApi; revert(): void };
 
 /** 把 store 事件转换成 FullCalendar 需要的结构（含他人 busy 的脱敏显示） */
 export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false) {
   const masked = isOtherBusy(e, selfId);
-  const background = masked ? "#8E8E93" : COLOR_MAP[e.color ?? "blue"] ?? "#4F46E5";
+  const background = masked ? "#8E8E93" : eventColor(e.color);
   const title = masked ? "忙碌" : e.title;
   return {
     id: e.id,
@@ -36,8 +35,7 @@ export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false
     end: e.end_time,
     allDay: e.all_day,
     backgroundColor: background,
-    borderColor: conflicted ? "#F97316" : background,
-    textColor: colorForeground(background),
+    borderColor: background,
     classNames: [
       ...(conflicted ? ["mincal-conflict"] : []),
       // US-003：他人 busy 事件走斜纹/半透明的只读样式。
@@ -53,30 +51,29 @@ export function toCalendarEvent(e: EventItem, selfId: string, conflicted = false
 }
 
 export function FullCalendar() {
-  const { events, syncStatus, syncError, pendingCount, conflicts, currentUser, selfId } = useEventStore();
-  const calendarRef = useRef<any>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  const { events, syncStatus, conflicts, selfId } = useEventStore();
+  const calendarRef = useRef<FullCalendarView>(null);
+  const [settings, setSettings] = useState<"profile" | "sync" | null>(null);
   const [showConflicts, setShowConflicts] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
-  // US-003：点击他人「忙碌」色块时给出的轻量提示（数秒后自动消失）。
-  const [busyHint, setBusyHint] = useState(false);
-
-  // "合并"操作：关闭冲突对话框后打开编辑器，用户改完按"保留我的"重推。
+  const [hint, setHint] = useState("");
+  const [view, setView] = useState("timeGridWeek");
+  const [title, setTitle] = useState("");
   useEffect(() => {
-    const onMerge = (e: Event) => {
-      const id = (e as CustomEvent).detail as string;
-      const ev = eventsRef.current.find((x) => x.id === id);
-      if (ev) setEditorTarget({ mode: "edit", event: ev });
-    };
-    window.addEventListener("mincal:resolve-merge", onMerge);
-    return () => window.removeEventListener("mincal:resolve-merge", onMerge);
-  }, []);
+    if (!hint) return;
+    const id = window.setTimeout(() => setHint(""), 3200);
+    return () => window.clearTimeout(id);
+  }, [hint]);
 
   // 用 ref 保存最新事件，让日历回调（dateClick / eventClick）里始终读到最新数据，
   // 避免闭包里拿到旧的 events 数组导致“点了没反应 / 改不到东西”。
   const eventsRef = useRef(events);
   eventsRef.current = events;
-  const conflictIds = new Set(conflicts.map((c) => c.id));
+  const calendarEvents = useMemo(() => {
+    const conflictIds = new Set(conflicts.map(c => c.id));
+    return events.filter(e => !e.deleted && (e.owner_id === selfId || e.visibility !== "private"))
+      .map(e => toCalendarEvent(e, selfId, conflictIds.has(e.id)));
+  }, [events, selfId, conflicts]);
 
   const findByFcId = (id: string): EventItem | undefined =>
     eventsRef.current.find((e) => e.id === id);
@@ -90,135 +87,89 @@ export function FullCalendar() {
         start_time: s.toISOString(),
         end_time: end.toISOString(),
         visibility: "busy",
+        color: eventColorKey(useEventStore.getState().localUser.color),
         all_day: allDay,
       },
     });
   };
 
-  const openEdit = (ev: EventItem) => setEditorTarget({ mode: "edit", event: ev });
+  const openEdit = (ev: EventItem) => {
+    if (isOtherBusy(ev, selfId)) { setHint("他人的日程已隐藏详情，仅显示忙碌状态"); return; }
+    setEditorTarget({ mode: "edit", event: ev });
+  };
   const deleteEvent = (ev: EventItem) => openEdit(ev);
 
-  /** 取 FullCalendar 实例（React ref → getApi()） */
-  const fc = (): any => {
-    const host: any = calendarRef.current;
-    if (!host) return null;
-    return typeof host.getApi === "function" ? host.getApi() : host;
+  const fc = () => calendarRef.current?.getApi();
+  const changeTime = (info: TimeChange) => {
+    const ev = findByFcId(info.event.id);
+    const previous = info.oldEvent;
+    if (!ev || !isOwnerOf(ev, selfId) || (previous && (
+      previous.start?.getTime() !== Date.parse(ev.start_time) ||
+      (previous.end && previous.end.getTime() !== Date.parse(ev.end_time)) ||
+      previous.allDay !== ev.all_day
+    ))) {
+      info.revert();
+      setHint("日程已变化或不可编辑，请重新查看");
+      return;
+    }
+    const patch = calendarDropPatch(info, ev);
+    if (!patch) { info.revert(); setHint("时间范围无效，已恢复原时段"); return; }
+    void useEventStore.getState().localUpdate(ev.id, patch, ev).catch(() => {
+      info.revert();
+      setHint("改期未保存，请检查最新日程后重试");
+    });
   };
 
-
   return (
-    <div className="w-screen h-screen flex flex-col" style={{ background: "var(--bg-primary)" }}>
-      {/* Top Bar */}
-      <div
-        className="flex items-center justify-between px-4 h-11 shrink-0 border-b"
-        style={{ background: "var(--bg-secondary)", borderColor: "var(--border)" }}
-      >
-        <span className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>日历</span>
-        <div className="flex items-center gap-3">
-          <div
-            className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs"
-            style={{ background: "var(--bg-tertiary)" }}
-          >
-            <button
-              className="flex items-center gap-1.5 pressable"
-              aria-label={syncStatus === "conflict" ? "查看同步冲突" : "同步状态"}
-              onClick={() => syncStatus === "conflict" && setShowConflicts(true)}
-            >
-              <div
-                className="w-1.5 h-1.5 rounded-full"
-                style={{
-                  background:
-                    syncStatus === "local"
-                      ? "#8E8E93"
-                      : syncStatus === "synced"
-                      ? "#10B981"
-                      : syncStatus === "syncing"
-                      ? "#F59E0B"
-                      : syncStatus === "conflict"
-                      ? "#F97316"
-                      : "var(--danger)",
-                }}
-              />
-              <span style={{ color: "var(--text-tertiary)" }}>
-                {syncStatus === "local"
-                  ? "本地"
-                  : syncStatus === "synced"
-                  ? "已同步"
-                  : syncStatus === "syncing"
-                  ? "同步中"
-                  : syncStatus === "conflict" ? "有冲突"
-                  : syncStatus === "error" ? "同步失败" : "离线"}
-              </span>
-            </button>
-          </div>
-          <button
-            className="p-1.5 rounded-lg pressable"
-            style={{ color: "var(--text-secondary)" }}
-            aria-label="新建事件"
-            title="新建事件"
-            onClick={() => openCreate()}
-          >
-            <Plus size={18} />
-          </button>
-          <button
-            className="p-1.5 rounded-lg pressable"
-            style={{ color: "var(--text-secondary)" }}
-            onClick={() => setShowSettings(true)}
-            aria-label="账号与同步设置"
-            title={currentUser ? `已登录：${currentUser.display_name}` : "未连接同步服务器"}
-          >
-            <Users size={18} />
-          </button>
-          <button
-            className="p-1.5 rounded-lg pressable"
-            style={{ color: "var(--text-secondary)" }}
-            aria-label="设置"
-            onClick={() => setShowSettings(true)}
-          >
-            <SettingsIcon size={18} />
-          </button>
+    <main className="calendar-shell">
+      <header className="cal-toolbar glass">
+        <div className="cal-date">
+          <button className="today-action" onClick={() => fc()?.today()}>今天</button>
+          <button className="icon-action" aria-label="上一段时间" title="上一段时间" onClick={() => fc()?.prev()}><ChevronLeft size={18} /></button>
+          <button className="icon-action" aria-label="下一段时间" title="下一段时间" onClick={() => fc()?.next()}><ChevronRight size={18} /></button>
+          <h1 aria-live="polite">{title}</h1>
         </div>
-      </div>
-
-      {syncError && <div role="alert" className="px-3 py-2 text-xs" style={{ color: "var(--warning)", background: "var(--bg-tertiary)" }}>
-        {syncError} {pendingCount > 0 && `（${pendingCount} 项待上传）`}
-        <button className="ml-2 underline" onClick={() => void useEventStore.getState().syncNow()}>重试</button>
-      </div>}
-      {syncStatus === "conflict" && <div role="alert" className="px-3 py-2 text-xs flex items-center" style={{ color: "var(--warning)", background: "var(--warning-soft)" }}>
-        有 {conflicts.length} 个日程与服务器版本冲突
-        <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
-      </div>}
-      {/* US-003：点击他人「忙碌」事件时的只读提示 */}
-      {busyHint && (
-        <div role="status" className="px-3 py-2 text-xs" style={{ color: "var(--text-secondary)", background: "var(--bg-tertiary)" }}>
-          他人的日程已隐藏详情，仅显示忙碌状态
+        <nav aria-label="日历视图" className="view-switch" data-view={view}>
+          {views.map(([key, label]) => <button key={key} aria-pressed={view === key}
+            onClick={() => fc()?.changeView(key)}>{label}</button>)}
+        </nav>
+        <div className="cal-actions">
+          <SyncStatus onOpen={conflict => conflict ? setShowConflicts(true) : setSettings("sync")} />
+          <button className="primary-action pressable" aria-label="新建事件" onClick={() => openCreate()}>
+            <Plus size={17} />新建
+          </button>
+          <button className="icon-action" aria-label="设置" title="设置" onClick={() => setSettings("profile")}><SettingsIcon size={18} /></button>
         </div>
-      )}
-      {/* Calendar */}
-      <div className="flex-1 min-h-0 p-3">
-        <div
-          id="calendar-root"
-          className="h-full rounded-xl p-3 overflow-hidden"
-          style={{
-            background: "var(--bg-secondary)",
-            border: "1px solid var(--border)",
-            ["--fc-border-color" as string]: "var(--border)",
-            ["--fc-today-bg-color" as string]: "var(--accent-soft)",
-            ["--fc-page-bg-color" as string]: "var(--bg-secondary)",
-          }}
-        >
+      </header>
+      <SyncAlert />
+      <UpdateNotice automatic />
+      {hint && <div className="calendar-hint" role="status">{hint}</div>}
+      <div id="calendar-root">
           <FullCalendarView
             ref={calendarRef}
-            events={events.filter((e) => !e.deleted && (e.owner_id === selfId || e.visibility !== "private")).map((e) => toCalendarEvent(e, selfId, conflictIds.has(e.id)))}
-            plugins={[dayGrid, timeGrid, interaction]}
+            events={calendarEvents}
+            plugins={plugins}
             initialView="timeGridWeek"
             locale={zhLocale}
             height="100%"
-            headerToolbar={{
-              left: "prev,next today",
-              center: "title",
-              right: "dayGridMonth,timeGridWeek,timeGridDay",
-            }}
+            headerToolbar={false}
+            datesSet={({ view }) => { setTitle(view.title); setView(view.type); }}
+            dayHeaderContent={({ date, view }) => (
+              <span className="day-heading">
+                周{weekdays[date.getDay()]}
+                {view.type !== "dayGridMonth" && <b>{date.getDate()}</b>}
+              </span>
+            )}
+            dayCellContent={({ date, view, dayNumberText }) => view.type === "dayGridMonth" ? String(date.getDate()) : dayNumberText}
+            slotLabelFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
+            eventTimeFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
+            eventDisplay="block"
+            eventContent={({ event, timeText }) => (
+              <div className="event-surface" style={{ "--event-ink": event.backgroundColor } as CSSProperties}>
+                {timeText && <span>{timeText}</span>}
+                <strong>{event.title}</strong>
+              </div>
+            )}
             slotMinTime="00:00:00"
             scrollTime="08:00:00"
             slotMaxTime="24:00:00"
@@ -226,49 +177,22 @@ export function FullCalendar() {
             weekNumbers={false}
             firstDay={1}
             dayMaxEvents={3}
-            moreLinkText="更多"
+            moreLinkText={count => `还有 ${count} 项`}
             slotDuration="00:30:00"
             snapDuration="00:15:00"
             eventMinHeight={18}
             displayEventTime={true}
             displayEventEnd={true}
+            eventShortHeight={37}
             // 点击空白格 → 直接弹出“新建事件”，不再静默创建“新事件”
-            dateClick={(info: any) => openCreate(info.date, info.allDay)}
-            // 拖动改期 / 拖拽改时长 → 走 localUpdate 路径（本地生效 + 进同步队列）。
-            // 统一经 calendarDropPatch 转换：空结束不沿用旧值、转全天按自然日、逆序区间拒绝并还原。
-            eventDrop={(info: any) => {
-              const ev = findByFcId(info.event.id);
-              if (!ev) return;
-              // US-003：他人 busy 事件不可移动，直接还原。
-              if (isOtherBusy(ev, selfId)) { info.revert(); return; }
-              const patch = calendarDropPatch(info, ev);
-              if (!patch) { info.revert(); return; }
-              void useEventStore.getState().localUpdate(ev.id, patch).catch(() => info.revert());
+            dateClick={(info) => openCreate(info.date, info.allDay)}
+            eventDrop={changeTime}
+            eventResize={changeTime}
+            eventClick={info => {
+              const event = findByFcId(info.event.id);
+              if (event) openEdit(event);
             }}
-            eventResize={(info: any) => {
-              const ev = findByFcId(info.event.id);
-              if (!ev) return;
-              // US-003：他人 busy 事件不可调整时长，直接还原。
-              if (isOtherBusy(ev, selfId)) { info.revert(); return; }
-              const patch = calendarDropPatch(info, ev);
-              if (!patch) { info.revert(); return; }
-              void useEventStore.getState().localUpdate(ev.id, patch).catch(() => info.revert());
-            }}
-            eventClick={(info: any) => {
-              const ev = findByFcId(info.event.id);
-              if (!ev) return;
-              // US-003：他人 busy 事件不打开编辑器，只给出提示。
-              if (isOtherBusy(ev, selfId)) {
-                setBusyHint(true);
-                window.setTimeout(() => setBusyHint(false), 2500);
-                return;
-              }
-              openEdit(ev);
-            }}
-            // 右键日程 → 自定义菜单（编辑 / 删除），阻止浏览器默认菜单。
-            // FullCalendar 6 免费版没有 eventContextMenu 选项，改为在元素挂载时
-            // 直接绑定 contextmenu 监听。
-            eventDidMount={(info: any) => {
+            eventDidMount={(info) => {
               info.el.addEventListener("contextmenu", (e: MouseEvent) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -282,7 +206,6 @@ export function FullCalendar() {
               });
             }}
           />
-        </div>
       </div>
 
       {/* Event Editor（新建 / 编辑） */}
@@ -291,7 +214,7 @@ export function FullCalendar() {
       )}
 
       {/* Settings overlay */}
-      {showSettings && <Settings onClose={() => setShowSettings(false)} />}
+      {settings && <Settings initialSection={settings} onClose={() => setSettings(null)} />}
 
       {/* 冲突解决对话框 */}
       {showConflicts && conflicts.length > 0 && (
@@ -317,10 +240,10 @@ export function FullCalendar() {
             },
             { disabled: syncStatus === "local" }
           ),
-          item("settings", "设置…", () => setShowSettings(true)),
+          item("settings", "设置…", () => setSettings("profile")),
         ]}
       />
-    </div>
+    </main>
   );
 }
 

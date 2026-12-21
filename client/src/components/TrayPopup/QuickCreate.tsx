@@ -1,26 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useEventStore } from "../../stores/eventStore";
+import { eventColorKey } from "../../lib/eventColors";
 import { X } from "lucide-react";
+import { useDraftLock } from "../DesktopUpdate";
 import { format, addMinutes } from "date-fns";
 
-export function QuickCreate({ onClose, date = new Date() }: { onClose: () => void; date?: Date }) {
+export function QuickCreate({ onClose, date, onDateChange }: { onClose: () => void; date?: Date; onDateChange?: (value: Date) => void }) {
   const { localCreate } = useEventStore();
+  useDraftLock();
   const [title, setTitle] = useState("");
   const [startTime, setStartTime] = useState(format(new Date(), "HH:mm"));
   const [duration, setDuration] = useState("30");
-  const [day, setDay] = useState(format(date, "yyyy-MM-dd"));
+  const selectedDay = date ? format(date, "yyyy-MM-dd") : undefined;
+  const [day, setDay] = useState(() => selectedDay ?? format(new Date(), "yyyy-MM-dd"));
+  const composing = useRef(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [discardRequested, setDiscardRequested] = useState(false);
 
   // C04：草稿日期跟随顶栏浏览日（翻日保留标题/时间/时长，只改目标日）。
   useEffect(() => {
-    setDay(format(date, "yyyy-MM-dd"));
-  }, [date]);
+    if (selectedDay) setDay(selectedDay);
+  }, [selectedDay]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || composing.current) return;
     if (!title.trim()) { setError("请输入事件标题"); return; }
 
     const now = new Date(`${day}T00:00`);
@@ -33,6 +38,7 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
     try {
       await localCreate({
       title: title.trim(),
+      color: eventColorKey(useEventStore.getState().localUser.color),
       start_time: start.toISOString(),
       end_time: end.toISOString(),
       visibility: "busy",
@@ -44,7 +50,7 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
 
   return (
     <div
-      className="mx-3 mb-2 p-3 rounded-xl space-y-2"
+      className="quick-create p-3 mb-2 rounded-xl space-y-2"
       style={{ background: "var(--bg-tertiary)", border: "1px solid var(--border)" }}
     >
       <div className="flex items-center justify-between">
@@ -58,10 +64,22 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
         <button className="ml-2 underline" onClick={() => setDiscardRequested(false)}>继续编辑</button>
         <button className="ml-2 text-[color:var(--danger)]" onClick={onClose}>放弃修改</button>
       </div>}
-      <form onSubmit={handleCreate} className="space-y-2">
+      <form onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        onKeyDown={e => {
+          if (e.key === "Enter" && (composing.current || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault();
+          if (e.key === "Escape" && !saving && !composing.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            e.preventDefault();
+            if (discardRequested) setDiscardRequested(false);
+            else if (title.trim()) setDiscardRequested(true);
+            else onClose();
+          }
+        }}
+        onSubmit={handleCreate} className="space-y-2">
         <input
           type="text"
           value={title}
+          aria-label="事件标题"
           maxLength={512}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="事件标题..."
@@ -70,7 +88,11 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
           autoFocus
         />
         <label className="block text-xs">日期
-          <input aria-label="日程日期" type="date" required value={day} onChange={(e) => setDay(e.target.value)} className="w-full px-2 py-1.5 rounded-md text-sm border outline-none" style={{ background: "var(--bg-secondary)", borderColor: "var(--border)", color: "var(--text-primary)" }} />
+          <input aria-label="日程日期" type="date" required value={day} onChange={e => {
+            const value = e.target.value;
+            setDay(value);
+            if (value) onDateChange?.(new Date(value + "T00:00"));
+          }} className="w-full px-2 py-1.5 rounded-md text-sm border outline-none" style={{ background: "var(--bg-secondary)", borderColor: "var(--border)", color: "var(--text-primary)" }} />
         </label>
         <div className="flex gap-2">
           <input
@@ -101,7 +123,7 @@ export function QuickCreate({ onClose, date = new Date() }: { onClose: () => voi
           disabled={saving}
           type="submit"
           className="w-full py-1.5 rounded-md text-xs font-medium text-white pressable"
-          style={{ background: "var(--accent)" }}
+          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
         >
           {saving ? "保存中…" : "创建"}
         </button>

@@ -46,6 +46,7 @@ export function ContextMenuLayer({
     const onContextMenu = (e: MouseEvent) => {
       if ((e.target as HTMLElement)?.closest("input, textarea, select, [contenteditable]")) return;
       e.preventDefault();
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const items = defaultsRef.current ? defaultsRef.current() : [];
       if (items.length > 0) show(items, e.clientX, e.clientY);
     };
@@ -62,6 +63,7 @@ export function ContextMenuLayer({
       close();
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -81,6 +83,7 @@ export function ContextMenuLayer({
         const els = menuRef.current?.querySelectorAll<HTMLElement>("[data-ctx-item]");
         els?.[next]?.focus();
       } else if (e.key === "Enter") {
+        e.preventDefault();
         const els = menuRef.current?.querySelectorAll<HTMLElement>("[data-ctx-item]");
         els?.[activeIndexRef.current]?.click();
       }
@@ -105,7 +108,8 @@ export function ContextMenuLayer({
   // 3) 防止菜单超出窗口可视区域
   useLayoutEffect(() => {
     if (!open) return;
-    activeIndexRef.current = 0;
+    const first = entries.filter(isItem).findIndex(entry => !entry.disabled);
+    activeIndexRef.current = Math.max(0, first);
     const el = menuRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -115,6 +119,7 @@ export function ContextMenuLayer({
     const top = Math.max(8, Math.min(y, vh - rect.height - 8));
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
+    el.querySelector<HTMLElement>("[data-ctx-item]:not(:disabled)")?.focus({ preventScroll: true });
   }, [open, x, y, entries]);
 
   if (!open) return null;

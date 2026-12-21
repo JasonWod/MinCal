@@ -47,6 +47,9 @@ class FakePushSession:
     def begin_nested(self):
         return FakeNested(self)
 
+    async def execute(self, statement):
+        assert str(statement).startswith("LOCK TABLE events")
+
     async def flush(self):
         self.flush_count += 1
         if self.flush_count in self.fail_on_ops:

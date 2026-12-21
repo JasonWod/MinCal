@@ -103,8 +103,7 @@ pub fn save_config(path: &Path, config: &AppConfig) -> std::io::Result<()> {
             }
         }
     }
-    Err(last_err
-        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "rename 重试耗尽")))
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename 重试耗尽")))
 }
 
 /// 读-改-写：加载配置（损坏则回退+备份），应用变更函数，原子保存后返回新配置。
@@ -116,19 +115,19 @@ fn update_config(path: &Path, f: impl FnOnce(&mut AppConfig)) -> Result<AppConfi
 }
 
 #[tauri::command]
-fn get_config() -> Result<AppConfig, String> {
+pub(crate) fn get_config() -> Result<AppConfig, String> {
     let path = config_path().ok_or("无法定位配置目录（APPDATA 缺失）")?;
     Ok(load_config(&path))
 }
 
 #[tauri::command]
-fn update_device_label(label: String) -> Result<AppConfig, String> {
+pub(crate) fn update_device_label(label: String) -> Result<AppConfig, String> {
     let path = config_path().ok_or("无法定位配置目录（APPDATA 缺失）")?;
     update_config(&path, |cfg| cfg.device_label = label)
 }
 
 #[tauri::command]
-fn update_theme(theme: String) -> Result<AppConfig, String> {
+pub(crate) fn update_theme(theme: String) -> Result<AppConfig, String> {
     if !matches!(theme.as_str(), "light" | "dark" | "system") {
         return Err(format!(
             "非法 theme 值: {}（可选 light/dark/system）",
@@ -137,14 +136,6 @@ fn update_theme(theme: String) -> Result<AppConfig, String> {
     }
     let path = config_path().ok_or("无法定位配置目录（APPDATA 缺失）")?;
     update_config(&path, |cfg| cfg.theme = theme)
-}
-
-pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    builder.invoke_handler(tauri::generate_handler![
-        get_config,
-        update_device_label,
-        update_theme
-    ])
 }
 
 #[cfg(test)]

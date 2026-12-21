@@ -30,6 +30,20 @@ jobs:
 
   test-backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mincal_test
+          POSTGRES_DB: mincal_test
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mincal_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      MINCAL_TEST_DATABASE_URL: postgresql+asyncpg://mincal_test:ci-only@127.0.0.1:5432/mincal_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -114,6 +128,21 @@ jobs:
       PFX_B64: ${{ secrets.MINCAL_CODESIGN_PFX_BASE64 }}
       PFX_PASS: ${{ secrets.MINCAL_CODESIGN_PASSWORD }}
     steps:
+      - uses: actions/checkout@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          node-version: 20
+      - name: Install release signing tools
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: client
+        run: |
+          npm ci --ignore-scripts
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
       - name: Download installer
         uses: actions/download-artifact@v4
         with:
@@ -193,17 +222,28 @@ jobs:
           echo "=== 产物 ==="; ls -la out
           echo "=== Release 正文 ==="; cat "$GITHUB_WORKSPACE/RELEASE_BODY.md"
 
+      # Sign the exact final bytes, including any Authenticode timestamp.
+      - name: Sign and verify Tauri update
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python3 scripts/sign_update.py out/*.exe --tag "$GITHUB_REF_NAME" --verify
+
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
           name: mincal-windows-installer
-          path: out/*.exe
+          path: out/*
           if-no-files-found: error
 
       - name: Publish Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/*.exe
+          files: |
+            out/*.exe
+            out/*.exe.sig
+            out/latest.json
           body_path: RELEASE_BODY.md
           fail_on_unmatched_files: true

@@ -7,13 +7,15 @@ Init DB - create tables, migrate columns, and bootstrap default admin.
 import logging
 import secrets
 
-from sqlalchemy import func, select, text
+from sqlalchemy import Sequence, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.tokens import extract_salt, hash_password
 from app.db.session import AsyncSessionLocal, engine
 from app.db.models import Base, User
 
 logger = logging.getLogger("mincal.db")
+EVENT_VERSIONS = Sequence("event_version_seq")
 
 # US-004：users 表补列（幂等，可重复执行）
 _USER_MIGRATIONS = (
@@ -96,7 +98,17 @@ async def init_db():
         await ensure_default_admin(session)
 
 
-async def next_version() -> int:
-    async with engine.begin() as conn:
-        result = await conn.execute(text("SELECT nextval('event_version_seq')"))
-        return result.scalar_one()
+async def lock_event_writes(db: AsyncSession) -> None:
+    """Serialize event writers before reading a base version, through commit.
+
+    One lock per REST write or push batch, outside the per-change savepoints.
+    Normal SELECTs can still read the last committed snapshot. Taking only a
+    row lock wouldn't order sequence allocation across different events.
+    """
+    await db.execute(text("LOCK TABLE events IN SHARE ROW EXCLUSIVE MODE"))
+
+
+async def next_version(db: AsyncSession) -> int:
+    # The caller holds lock_event_writes. Rollbacks leave gaps, never late rows.
+    result = await db.execute(select(EVENT_VERSIONS.next_value()))
+    return result.scalar_one()

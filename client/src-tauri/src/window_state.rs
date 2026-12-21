@@ -44,19 +44,93 @@ pub fn clamp_position(
     screen_w: u32,
     screen_h: u32,
 ) -> (i32, i32) {
-    let max_x = screen_x + screen_w as i32 - width as i32;
-    let max_y = screen_y + screen_h as i32 - height as i32;
-    let cx = if max_x < screen_x {
-        screen_x
-    } else {
-        x.clamp(screen_x, max_x)
+    let max_x = screen_x.saturating_add_unsigned(screen_w.saturating_sub(width));
+    let max_y = screen_y.saturating_add_unsigned(screen_h.saturating_sub(height));
+    (x.clamp(screen_x, max_x), y.clamp(screen_y, max_y))
+}
+
+impl WindowState {
+    /// 状态文件保留原有的外框物理像素格式（含标题栏）。同时用于工作区矩形。
+    pub fn fit(self, area: Self) -> Self {
+        let width = self.width.min(area.width);
+        let height = self.height.min(area.height);
+        let (x, y) = clamp_position(
+            self.x,
+            self.y,
+            width,
+            height,
+            area.x,
+            area.y,
+            area.width,
+            area.height,
+        );
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// 选择旧窗口与工作区交叠最多的显示器；无交叠时由调用方回退主屏。
+    pub fn overlap(self, area: Self) -> u64 {
+        let length = |a: i32, w: u32, b: i32, h: u32| {
+            let end = (a as i64 + w as i64).min(b as i64 + h as i64);
+            (end - a.max(b) as i64).max(0) as u64
+        };
+        length(self.x, self.width, area.x, area.width)
+            * length(self.y, self.height, area.y, area.height)
+    }
+
+    /// set_size 接收客户区尺寸。用当前屏幕实测装饰尺寸扣除标题栏和边框。
+    pub fn inner_size(self, frame: (u32, u32)) -> (u32, u32) {
+        (
+            self.width.saturating_sub(frame.0).max(1),
+            self.height.saturating_sub(frame.1).max(1),
+        )
+    }
+}
+
+/// 只把设计尺寸和间距从逻辑像素换算一次。光标、工作区与结果均为物理像素。
+pub fn tray_bounds(
+    area: WindowState,
+    scale: f64,
+    logical_size: (f64, f64),
+    click: Option<(i32, i32)>,
+    dragged: Option<(i32, i32)>,
+) -> WindowState {
+    let px = |value: f64| (value * scale).round() as u32;
+    let width = px(logical_size.0).min(area.width);
+    let height = px(logical_size.1).min(area.height);
+    if let Some((x, y)) = dragged {
+        let saved = WindowState {
+            x,
+            y,
+            width,
+            height,
+        };
+        if saved.fit(area) == saved {
+            return saved;
+        }
+    }
+    let gap = px(12.0);
+    let edge = |origin: i32, span: u32, size: u32, pointer: Option<i32>| {
+        let limit = origin.saturating_add_unsigned(span);
+        let p = pointer.unwrap_or(limit);
+        if p <= origin {
+            origin.saturating_add_unsigned(gap)
+        } else {
+            p.min(limit)
+                .saturating_sub_unsigned(size.saturating_add(gap))
+        }
     };
-    let cy = if max_y < screen_y {
-        screen_y
-    } else {
-        y.clamp(screen_y, max_y)
-    };
-    (cx, cy)
+    WindowState {
+        x: edge(area.x, area.width, width, click.map(|p| p.0)),
+        y: edge(area.y, area.height, height, click.map(|p| p.1)),
+        width,
+        height,
+    }
+    .fit(area)
 }
 
 /// 配置文件路径：%APPDATA%\MinCal\window-state.json。
@@ -88,6 +162,55 @@ pub fn save_state(path: &Path, state: &WindowState) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_window_prefers_largest_overlap_even_on_left_monitor() {
+        let left = WindowState {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let primary = WindowState { x: 0, ..left };
+        let saved = WindowState {
+            x: -850,
+            y: 150,
+            width: 1100,
+            height: 750,
+        };
+        assert_eq!(saved.overlap(left), 850 * 750);
+        assert_eq!(saved.overlap(primary), 250 * 750);
+        assert_eq!(saved.fit(left).x, -1100);
+        assert_eq!(saved.fit(primary).x, 0);
+        assert_eq!(saved.inner_size((16, 38)), (1084, 712));
+    }
+
+    #[test]
+    fn tray_scales_once_and_stays_clear_of_the_taskbar() {
+        let area = WindowState {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let tray = tray_bounds(area, 1.5, (360., 480.), Some((-10, 1068)), None);
+        assert_eq!((tray.width, tray.height), (540, 720));
+        assert_eq!((tray.x, tray.y), (-568, 302));
+        let moved = tray_bounds(area, 1.5, (360., 480.), None, Some((-1400, 140)));
+        assert_eq!((moved.x, moved.y), (-1400, 140));
+    }
+
+    #[test]
+    fn stale_drag_position_is_discarded_on_a_smaller_screen() {
+        let area = WindowState {
+            x: 45,
+            y: 30,
+            width: 610,
+            height: 720,
+        };
+        let tray = tray_bounds(area, 2., (360., 480.), Some((0, 0)), Some((-1400, 140)));
+        assert_eq!(tray, area);
+    }
 
     #[test]
     fn clamp_within_bounds_keeps_position() {

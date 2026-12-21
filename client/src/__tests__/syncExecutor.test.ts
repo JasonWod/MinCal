@@ -114,7 +114,7 @@ describe("eventStore 经执行器串行化本地变更", () => {
   });
 
   it("pushLocalChange 的同步副作用经执行器入队后仍被调用", async () => {
-    useEventStore.setState({ syncEnabled: true });
+    useEventStore.getState().setUser({ id: "u1", display_name: "U", username: "u", timezone: "UTC", color: "blue" });
     const spy = vi
       .spyOn(useEventStore.getState(), "pushLocalChange")
       .mockImplementation(() => {});

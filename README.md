@@ -1,14 +1,14 @@
 # MinCal - 团队日历同步工具
 
-极简美观的 Windows 桌面日历应用，macOS 设计风格，数据自托管，团队实时双向同步。
+Windows 桌面日历，支持纯本机使用和自托管团队同步。
 
 ## 功能
 
-- 📅 **托盘弹出层**：右下角系统托盘，点击弹出今日+近几天日程（毛玻璃 macOS 风格）
+- 📅 **托盘弹出层**：右下角系统托盘，点击弹出今日+近几天日程
 - 🖥️ **完整日历窗口**：月/周/日视图，FullCalendar 驱动
 - 🔄 **实时双向同步**：团队成员修改日程，所有人实时更新
-- 📴 **离线可用**：断网时本地 SQLite 缓存，恢复后自动同步
-- 🎨 **macOS 设计**：毛玻璃、圆角、中性灰+靛蓝、精致动效
+- 📴 **离线可用**：断网时本地 IndexedDB 缓存，恢复后自动同步
+- 🎨 **外观** 支持液态玻璃、实色、深浅主题和减少动态效果
 
 ## 架构
 
@@ -22,11 +22,38 @@ Windows Client (Tauri 2 + React)  ←→  FastAPI Backend (Docker)  ←→  Post
 到 **Releases** 页面取包，不需要装任何开发环境：
 https://github.com/JasonWod/MinCal/releases
 
-- **安装包** `MinCal Setup <版本>.exe`：双击安装，带开始菜单/桌面快捷方式。CI 每次打 tag 都会发布到 Releases。
+- **安装包** `MinCal_<版本>_x64-setup.exe`：双击安装，带开始菜单/桌面快捷方式。正式版由签名发布流程提供。
 - **便携版** `MinCal-<版本>-windows-x64.zip`（免安装，含 `MinCal.exe` + `WebView2Loader.dll` + `libunwind.dll` + 证书与说明）：目前由**本地打包**产出，暂不在 CI/Releases 里；需要的话按下方"本地构建"自行组装。
 
 装好后首次启动，在 **设置** 里填服务器地址，形如 `http://<服务器IP>:28091`。
 旧版本里填过的 `:8091` 会在启动时**自动改写**成 `:28091`，不用手动重填。
+
+## 升级已有安装
+
+### Windows 客户端
+
+从 0.3.x 或更早版本升级时，先手动运行一次 0.4.0 安装包。此后主窗口启动约 5 秒后及每 24 小时通过 GitHub Releases 检查一次正式版。检查更新与日程同步相互独立。需要纯离线使用时，可在「设置 → 工作区」关闭自动检查。
+
+- 点击「下载」后，客户端验证更新签名和签名覆盖的版本号。确认「退出并安装」后才会启动安装包。主窗口或托盘有表单时，请先保存或关闭表单。
+- 点击「稍后」可在「设置 → 工作区」再次查看。已下载的安装包只留在本次进程中。便携版使用此功能会启动安装版安装程序。
+- 初次升级请联网确认已有同步账号。旧版按服务器与账号保存的待上传队列会导入一次，原始副本保留。本机日程与同步账号分别显示，断开账号后回到本机日历。切换账号前请保存好草稿。
+
+### 服务端命令行
+
+适用于本仓库的单实例 Docker Compose 部署。主机需有 Python 3.10+、带 BuildKit 的 Docker、Compose v2，以及 GitHub 网络访问。从项目根目录执行，沿用当前 Compose 文件、项目名和 `.env`。更新前备份 PostgreSQL，避开正在编辑日程的时段。
+
+```bash
+python3 scripts/update_server.py --check
+python3 scripts/update_server.py
+# 如需指定已发布的正式版本
+python3 scripts/update_server.py --version 0.4.0 --wait 120
+```
+
+默认查询 GitHub 最新正式版。相同或更低版本会跳过。更新命令从发布标签的 `backend` 目录构建镜像，保留旧镜像，仅重建 `mincal-server`。脚本通过容器内的健康接口和 OpenAPI 版本复核结果。启动失败、健康检查超时或版本不符时尝试恢复旧镜像，更新失败返回非零退出码。
+
+- 可用系统定时任务周期执行更新命令，例如 Linux 下每周日凌晨运行 `0 3 * * 0 cd /opt/MinCal && python3 scripts/update_server.py`。请换成实际路径，并避免并发更新。
+- 命令只更新应用镜像。数据库迁移、源码、脚本和 Compose 文件需独立管理。后续在旧源码目录执行 `docker compose up --build` 会重新构建旧版。应用回退不会撤销数据库变化。
+- 直接使用 Uvicorn、手建容器或自定义编排的部署，请按原部署流程更新。命令不会自动改动这些服务。
 
 ## 部署后端（任意 Docker 环境）
 
@@ -92,38 +119,22 @@ uvicorn app.main:app --host 0.0.0.0 --port 28091
 ```powershell
 # Windows 10/11 x64；前置：Rust（rustup，默认 stable）+ Node.js 18+
 .\scripts\build-windows.ps1
-# 产出：client\src-tauri\target\release\bundle\nsis\MinCal Setup <版本>.exe
+# 产出：client\src-tauri\target\release\bundle\nsis\MinCal_<版本>_x64-setup.exe
 ```
 
 ### CI 构建与发布
 
-流水线：`test-client` + `test-backend` → `build-windows`（构建 + 生产模式防呆校验，产物 `mincal-windows-installer-unsigned`）→ `package`（在 Linux 上用 `osslsigncode` 处理并产出最终包 `mincal-windows-installer`）→ 打 tag 时发布 Release。
+主分支与 PR 运行前端测试、带 PostgreSQL 的后端测试以及 Windows 构建。测试安装包保存在 Actions Artifacts 中。正式标签还会对最终安装包做 Tauri 更新签名和独立验签，向 GitHub Release 提供安装包、同名 `.sig` 和 `latest.json`。
 
-**签名是可选的，不会卡住打包**：
+1. 在仓库 Actions Secrets 中配置 `TAURI_SIGNING_PRIVATE_KEY`，内容为与 `tauri.conf.json` 内置公钥配对的私钥文件全文。密钥有口令时另设 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。请离线备份私钥，禁止提交到版本库。更换公钥前需考虑已经安装的客户端仍信任原公钥。
+2. 核对 package.json、两个锁文件、Cargo.toml、tauri.conf.json 和 FastAPI 版本一致。更新 CHANGELOG，先通过测试。正式标签采用 `vX.Y.Z`。缺少更新签名密钥、版本不匹配或验签失败会阻止发布。
+3. 如需本机生成清单，先构建并完成可选的 Windows 代码签名，再设置 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向私钥。执行 `python scripts/sign_update.py client/src-tauri/target/release/bundle/nsis/MinCal_0.4.0_x64-setup.exe --tag v0.4.0`。安装了 minisign 命令时可加 `--verify`。签名后不可再修改安装包。
 
-| 情况 | 行为 |
-| --- | --- |
-| 配了签名证书 secrets | 逐个签名 → **强制验签**；验签不过直接失败拦下（坏包绝不外发） |
-| 没配 secrets | **照常出包**，只是未签名；Release 正文自动写明"未签名"并给出 sha256 供人工校验 |
+客户端使用 [Tauri 更新插件](https://v2.tauri.app/plugin/updater/)，服务端使用 [Docker Git 构建上下文](https://docs.docker.com/build/concepts/context/)。正式更新源固定为 JasonWod/MinCal 的 GitHub Releases。
 
-也就是说：**任何时候 `git tag` 都能拿到可用安装包**，不配证书也能正常打包使用；配了证书只是让包多一层来源标识。
+#### 可选的 Windows Authenticode 代码签名
 
-| 触发方式 | 产出 | 能否直接给用户 |
-| --- | --- | --- |
-| push 到 `main` / Pull Request | Actions Artifacts：`mincal-windows-installer`（需登录下载、约 90 天过期） | ⚠️ 自测用 |
-| 推 `v*` tag | 同一个包发布到 **Releases**（正文自动标注签名状态 + sha256） | ✅ 对外交付走这个 |
-
-发版：
-
-```bash
-git tag v0.1.6
-git push origin v0.1.6
-```
-
-#### （可选）想让包带上签名：一次性配置 Secrets
-
-**不配也完全不影响打包发版**，只是包是未签名的。想启用签名就在仓库
-**Settings → Secrets and variables → Actions → Repository secrets** 加两条，流水线会自动切换成签名模式：
+如需 Windows 发布者签名，在 Actions Secrets 中另外配置以下两项。未配置时仍可生成安装包。
 
 | Secret 名 | 值怎么来 |
 | --- | --- |
@@ -174,12 +185,12 @@ mincal/
 │       ├── components/
 │       │   ├── TrayPopup/   # 托盘弹出层
 │       │   ├── Calendar/    # 完整日历
-│       │   ├── Login.tsx
+│       │   ├── DesktopUpdate.tsx
 │       │   └── Settings.tsx
 │       ├── stores/          # Zustand 状态
 │       └── lib/             # API client + types
 ├── .github/workflows/ # CI（Artifacts；打 tag 时发布 Release）
-├── scripts/           # 构建脚本
+├── scripts/           # 构建、更新签名与服务端升级
 ├── docker-compose.yml # 28091:8000，配置从 .env 读
 ├── .env.example       # 配置样例（.env 不入库）
 └── docs/              # PRD.md、部署及使用说明.md、测试用例.md

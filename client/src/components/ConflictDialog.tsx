@@ -1,17 +1,11 @@
 import { useState } from "react";
 import { useConflicts } from "../hooks/useConflicts";
 import { useDialog } from "../hooks/useDialog";
-import { loadConflicts } from "../sync/outbox";
+import { useEventStore } from "../stores/eventStore";
 import { AlertTriangle, X } from "lucide-react";
 import { format, parseISO } from "date-fns";
 
-// 同步冲突解决对话框（US-013）。
-//
-// 数据源为持久冲突表 mincal_conflicts（经 useConflicts hook）：
-// 并排展示「本地版本」与「服务器版本」的标题、开始/结束时间与全天标记，
-// 用户选择后写回并出队：
-//   保留本地 → localUpdate（本地快照覆盖，再按新版本号重传）
-//   采用远端 → localRestore（丢弃本地修改，采用服务器版本号）
+const visibilityNames: Record<string, string> = { busy: "忙碌", public: "公开", private: "私密" };
 
 function fmtTime(value: unknown): string {
   if (value === undefined || value === null || value === "") return "—";
@@ -43,7 +37,8 @@ function VersionColumn({
       <div className="font-medium mb-1" style={{ color: highlight ? "var(--warning)" : "var(--text-secondary)" }}>
         {title}
       </div>
-      <div style={{ color: "var(--text-primary)" }}>{snapshot.title ? String(snapshot.title) : "（无标题）"}</div>
+      {snapshot.deleted ? <div>日程已删除</div> : !snapshot.title ? <div>尚未获取完整日程</div> : <>
+      <div className="break-words" style={{ color: "var(--text-primary)" }}>{String(snapshot.title)}</div>
       <div className="mt-1" style={{ color: "var(--text-tertiary)" }}>
         {fmtTime(snapshot.start_time)} – {fmtTime(snapshot.end_time)}
       </div>
@@ -55,12 +50,17 @@ function VersionColumn({
           全天
         </span>
       )}
+      {!!snapshot.location && <p className="mt-1 break-words">地点　{String(snapshot.location)}</p>}
+      {!!snapshot.description && <p className="mt-1 whitespace-pre-wrap break-words">说明　{String(snapshot.description)}</p>}
+      {!!snapshot.visibility && <p className="mt-1">可见性　{visibilityNames[String(snapshot.visibility)]}</p>}
+      {!!snapshot.color && <p className="mt-1">颜色　{String(snapshot.color)}</p>}
+      </>}
     </div>
   );
 }
 
 export function ConflictDialog({ onClose }: { onClose: () => void }) {
-  const { conflicts, refresh, resolveLocal, resolveRemote } = useConflicts();
+  const { conflicts, resolveLocal, resolveRemote } = useConflicts();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const dialogRef = useDialog(onClose);
@@ -76,7 +76,7 @@ export function ConflictDialog({ onClose }: { onClose: () => void }) {
     try {
       if (action === "local") await resolveLocal(conflict);
       else await resolveRemote(conflict);
-      if (loadConflicts().length === 0) onClose();
+      if (useEventStore.getState().conflicts.length === 0) onClose();
       else setMessage("仍有冲突未解决，请继续处理。");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "操作失败，请稍后重试");
@@ -116,7 +116,7 @@ export function ConflictDialog({ onClose }: { onClose: () => void }) {
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
           <p className="text-xs mb-3" style={{ color: "var(--text-secondary)" }}>
-            这个日程在其他设备上被修改过。请选择保留哪个版本：
+            {server.deleted ? "另一台设备已删除此日程。可以把本地内容另存为新日程。" : "这个日程已在其他设备上修改，请核对两份内容。"}
           </p>
 
           <div className="grid grid-cols-2 gap-2 mb-3" data-testid="conflict-columns">
@@ -140,7 +140,7 @@ export function ConflictDialog({ onClose }: { onClose: () => void }) {
               disabled={busy}
               onClick={() => void run("local")}
             >
-              保留本地（覆盖服务器）
+              {server.deleted ? "另存为新日程" : local.deleted ? "确认删除服务器日程" : "保留本地（覆盖服务器）"}
             </button>
             <button
               className="mincal-resolve-remote w-full py-2 rounded-lg text-xs pressable disabled:opacity-60"
@@ -148,7 +148,7 @@ export function ConflictDialog({ onClose }: { onClose: () => void }) {
               disabled={busy}
               onClick={() => void run("remote")}
             >
-              采用远端（丢弃本地修改）
+              {server.deleted ? "接受删除" : !server.title ? "读取服务器日程" : "采用远端（丢弃本地修改）"}
             </button>
           </div>
         </div>

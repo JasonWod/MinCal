@@ -52,7 +52,7 @@ describe("localStore：敏感字段加密存储", () => {
     await putLocalEvent(makeEvent());
     // 直接读原始记录验证落盘密文
     const raw = await new Promise<EventItem[]>((resolve, reject) => {
-      const req = (globalThis as any).indexedDB.open("mincal", 1);
+      const req = (globalThis as any).indexedDB.open("mincal");
       req.onsuccess = () => {
         const db = req.result;
         const r = db.transaction("events", "readonly").objectStore("events").getAll();
@@ -94,7 +94,7 @@ describe("localStore：敏感字段加密存储", () => {
     // 模拟旧版本：直接写明文记录
     await putLocalEvent(makeEvent({ id: "legacy", title: "旧明文" }));
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("mincal", 1);
+      const req = indexedDB.open("mincal");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -110,7 +110,7 @@ describe("localStore：敏感字段加密存储", () => {
     // 再次写入：seal 后变密文
     await putLocalEvent({ ...makeEvent({ id: "legacy" }), title: "旧明文" });
     const raw = await new Promise<EventItem[]>((resolve, reject) => {
-      const req = indexedDB.open("mincal", 1);
+      const req = indexedDB.open("mincal");
       req.onsuccess = () => {
         const r = req.result.transaction("events", "readonly").objectStore("events").getAll();
         r.onsuccess = () => resolve(r.result as EventItem[]);

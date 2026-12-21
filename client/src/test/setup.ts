@@ -6,6 +6,9 @@ import "fake-indexeddb/auto";
 import { beforeEach } from "vitest";
 import { useEventStore } from "../stores/eventStore";
 import { useContextMenuStore } from "../stores/menuStore";
+import { clearLocalEvents } from "../lib/localStore";
+import { _resetCryptoKey } from "../lib/crypto";
+import { syncExecutor } from "../sync/syncExecutor";
 
 if (!globalThis.crypto || typeof (globalThis.crypto as any).randomUUID !== "function") {
   let counter = 0;
@@ -26,7 +29,10 @@ if (typeof window !== "undefined" && !window.matchMedia) {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await syncExecutor.drain();
+  await clearLocalEvents();
+  _resetCryptoKey();
   try {
     localStorage.clear();
   } catch {
@@ -47,6 +53,8 @@ beforeEach(() => {
     syncStatus: "local",
     version: 0,
     pendingCount: 0,
+    conflicts: [],
+    connectionState: "offline",
     syncError: null,
     droppedCount: 0,
     lastSyncAt: null,

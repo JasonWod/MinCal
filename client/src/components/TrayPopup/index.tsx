@@ -11,61 +11,19 @@ import { format, addDays, isSameDay, parseISO, startOfDay } from "date-fns";
 import { zhCN } from "date-fns/locale";
 import { Settings } from "../Settings";
 import { ConflictDialog } from "../ConflictDialog";
-import { useConflicts } from "../../hooks/useConflicts";
-import { useSyncExecutorStore } from "../../sync/syncExecutor";
-import { overlapsRange } from "../../lib/eventUtils";
+import { SyncAlert, SyncStatus } from "../SyncStatus";
+import { UpdateNotice } from "../DesktopUpdate";
+import { isOtherBusy, overlapsRange } from "../../lib/eventUtils";
 import type { EventItem } from "../../lib/types";
 
-// 托盘状态行（US-013）：在线/离线、待同步数（syncExecutor.pending）、
-// 最近错误摘要（lastError 截断）与「立即同步」按钮。纯展示，状态来源：
-// navigator.onLine + eventStore.syncStatus + syncExecutor store。
-function SyncStatusRow() {
-  const syncStatus = useEventStore((s) => s.syncStatus);
-  const pending = useSyncExecutorStore((s) => s.pending);
-  const lastError = useSyncExecutorStore((s) => s.lastError);
-  const online = navigator.onLine !== false && syncStatus !== "offline";
-  const errText = lastError
-    ? lastError.length > 40
-      ? `${lastError.slice(0, 40)}…`
-      : lastError
-    : null;
-  return (
-    <div
-      className="mincal-sync-status shrink-0 flex items-center gap-2 px-4 py-1.5 border-t"
-      style={{ borderColor: "var(--border)" }}
-      role="status"
-    >
-      <span
-        className="mincal-sync-online text-xs"
-        style={{ color: online ? "#10B981" : "var(--text-tertiary)" }}
-      >
-        {online ? "在线" : "离线"}
-      </span>
-      <span className="mincal-sync-pending text-xs" style={{ color: "var(--text-tertiary)" }}>
-        待同步 {pending}
-      </span>
-      {errText && (
-        <span
-          className="mincal-sync-error text-xs truncate"
-          style={{ color: "var(--warning)" }}
-          title={lastError ?? undefined}
-        >
-          {errText}
-        </span>
-      )}
-      <button
-        className="ml-auto text-xs pressable shrink-0"
-        style={{ color: "var(--accent)" }}
-        onClick={() => void useEventStore.getState().syncNow()}
-      >
-        立即同步
-      </button>
-    </div>
-  );
-}
-
 export function TrayPopup() {
-  const { events, syncStatus, syncError, pendingCount, conflicts, currentUser } = useEventStore();
+  const { events, selfId, conflicts } = useEventStore();
+  const [busyHint, setBusyHint] = useState(false);
+  useEffect(() => {
+    if (!busyHint) return;
+    const timer = window.setTimeout(() => setBusyHint(false), 2600);
+    return () => clearTimeout(timer);
+  }, [busyHint]);
   const [showQuickCreate, setShowQuickCreate] = useState(false);
   const [baseDate, setBaseDate] = useState(new Date());
   // C04：区分"跟随今天"与手动浏览。手动翻日后不再自动校准；
@@ -73,41 +31,32 @@ export function TrayPopup() {
   const followToday = useRef(true);
   useEffect(() => {
     const calibrate = () => {
-      if (!followToday.current) return;
+      if (!followToday.current || showQuickCreate) return;
       const now = new Date();
       setBaseDate((prev) => (isSameDay(prev, now) ? prev : now));
     };
     window.addEventListener("focus", calibrate);
     document.addEventListener("visibilitychange", calibrate);
+    calibrate();
     const timer = setInterval(calibrate, 60_000);
     return () => {
       window.removeEventListener("focus", calibrate);
       document.removeEventListener("visibilitychange", calibrate);
       clearInterval(timer);
     };
-  }, []);
+  }, [showQuickCreate]);
   const goDay = (delta: number) => {
     followToday.current = false;
     setBaseDate((prev) => addDays(prev, delta));
   };
-  const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState<"profile" | "sync" | null>(null);
   const [showConflicts, setShowConflicts] = useState(false);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
-  // US-013：徽标读持久冲突表 mincal_conflicts；窗口获得焦点时刷新一次
-  // 事件与状态（5s 内重复聚焦去重，避免频繁触发同步）。
-  const { count: conflictCount, refresh: refreshConflicts } = useConflicts();
-  const lastFocusRefresh = useRef(0);
-  useEffect(() => {
-    const onFocus = () => {
-      const now = Date.now();
-      if (now - lastFocusRefresh.current < 5000) return;
-      lastFocusRefresh.current = now;
-      refreshConflicts();
-      void useEventStore.getState().syncNow();
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [refreshConflicts]);
+  // 同步与跨窗数据刷新由 eventStore.setupFocusSync 统一调度。
+  const openMain = async () => {
+    if (await showMainWindow()) await hideTrayPopup();
+    else if (!showQuickCreate) window.location.hash = "#/main";
+  };
 
   /**
    * 收起小窗。真机走 Tauri 的 hide；纯浏览器 dev 没有原生窗口可藏，
@@ -115,16 +64,16 @@ export function TrayPopup() {
    */
   const hidePopup = async () => {
     const ok = await hideTrayPopup();
-    if (!ok) window.location.hash = "#/main";
+    if (!ok && !showQuickCreate) window.location.hash = "#/main";
   };
 
   // Esc 收起小窗。必须避开浮层：设置 / 编辑器 / 快速新建各自用 useDialog 消费 Esc，
   // 这里若不加守卫，关掉设置的同一次按键会把整个小窗一起藏掉。
   const overlayOpenRef = useRef(false);
-  overlayOpenRef.current = showQuickCreate || showSettings || editorTarget !== null;
+  overlayOpenRef.current = showQuickCreate || settings !== null || showConflicts || editorTarget !== null;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (contextMenuIsOpen() || overlayOpenRef.current) return;
       void hidePopup();
     };
@@ -132,7 +81,10 @@ export function TrayPopup() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const openEdit = (ev: EventItem) => setEditorTarget({ mode: "edit", event: ev });
+  const openEdit = (ev: EventItem) => {
+    if (isOtherBusy(ev, selfId)) { setBusyHint(true); return; }
+    setEditorTarget({ mode: "edit", event: ev });
+  };
   const openMenuFor = (ev: EventItem, e: { clientX: number; clientY: number }) =>
     showContextMenu(
       eventMenuEntries(ev, {
@@ -147,7 +99,7 @@ export function TrayPopup() {
   const getEventsForDay = (day: Date) => {
     return events
       .filter((e) => {
-        return overlapsRange(e, startOfDay(day), startOfDay(addDays(day, 1)));
+        return !e.deleted && (e.owner_id === selfId || e.visibility !== "private") && overlapsRange(e, startOfDay(day), startOfDay(addDays(day, 1)));
       })
       // C10：按时间戳而非 ISO 字符串排序，避免 "05:00+00:00" 排在 "10:00+08:00" 前面；同刻按 ID 稳定排序。
       .sort((a, b) => {
@@ -160,104 +112,33 @@ export function TrayPopup() {
   const days = [baseDate, addDays(baseDate, 1), addDays(baseDate, 2)];
 
   return (
-    <div
-      className="w-full h-dvh flex flex-col rounded-2xl overflow-hidden"
-      style={{
-        background: "var(--bg-secondary)",
-        boxShadow: "var(--shadow-popup)",
-        border: "1px solid var(--border)",
-      }}
-    >
-      {/* Header */}
-      <div data-tauri-drag-region className="shrink-0 flex items-center justify-between px-4 pt-3 pb-2 cursor-move" title="拖动此处移动窗口">
-        <div data-tauri-drag-region className="flex items-center gap-2">
-          <span data-tauri-drag-region className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
-            {format(baseDate, "M月d日 EEEE", { locale: zhCN })}
-          </span>
-          <span data-tauri-drag-region className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-            {format(baseDate, "yyyy")}
-            <button
-              className="ml-2 pressable px-1.5 py-0.5 rounded text-xs font-medium"
-              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-              onClick={() => { followToday.current = true; setBaseDate(new Date()); }}
-            >今天</button>
-          </span>
-          {conflictCount > 0 && (
-            <button
-              className="mincal-conflict-badge pressable px-1.5 py-0.5 rounded text-xs font-medium"
-              style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
-              aria-label={`未处理冲突 ${conflictCount}`}
-              onClick={() => setShowConflicts(true)}
-            >
-              冲突 {conflictCount}
-            </button>
-          )}
+    <main className="tray-shell">
+      <header className="tray-head glass">
+        <div data-tauri-drag-region className="tray-date" title="拖动此处移动窗口">
+          <b data-tauri-drag-region>{format(baseDate, "M月d日")}</b>
+          <span data-tauri-drag-region>{format(baseDate, "EEE", { locale: zhCN })}</span>
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            className="p-1 rounded-md pressable"
-            style={{ color: "var(--text-tertiary)" }}
-            aria-label="前一天"
-            onClick={() => goDay(-1)}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            className="p-1 rounded-md pressable"
-            style={{ color: "var(--text-tertiary)" }}
-            aria-label="后一天"
-            onClick={() => goDay(1)}
-          >
-            <ChevronRight size={16} />
-          </button>
-          <button
-            className="p-1 rounded-md pressable"
-            style={{ color: "var(--text-tertiary)" }}
-            aria-label="快速新建日程"
-            onClick={() => setShowQuickCreate(true)}
-          >
-            <Plus size={16} />
-          </button>
-          <button
-            className="p-1 rounded-md pressable"
-            style={{ color: "var(--text-tertiary)" }}
-            aria-label="隐藏小窗"
-            title="隐藏小窗（点托盘图标可再次打开）"
-            onClick={() => void hidePopup()}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      </div>
-
-      {/* Quick Create */}
-      {showQuickCreate && <QuickCreate date={baseDate} onClose={() => setShowQuickCreate(false)} />}
-
-      {syncError && <div role="alert" className="px-3 py-2 text-xs" style={{ color: "var(--warning)", background: "var(--bg-tertiary)" }}>
-        {syncError} {pendingCount > 0 && `（${pendingCount} 项待上传）`}
-        <button className="ml-2 underline" onClick={() => void useEventStore.getState().syncNow()}>重试</button>
-      </div>}
-      {syncStatus === "conflict" && <div role="alert" className="px-3 py-2 text-xs flex items-center" style={{ color: "var(--warning)", background: "var(--warning-soft)" }}>
-        有 {conflicts.length} 个日程与服务器版本冲突
-        <button className="ml-2 underline" onClick={() => setShowConflicts(true)}>查看冲突</button>
-      </div>}
-      {/* Event List */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-1">
+        <button className="today-action" onClick={() => { followToday.current = true; setBaseDate(new Date()); }}>今天</button>
+        <button className="icon-action" aria-label="前一天" onClick={() => goDay(-1)}><ChevronLeft size={17} /></button>
+        <button className="icon-action" aria-label="后一天" onClick={() => goDay(1)}><ChevronRight size={17} /></button>
+        <button className="icon-action tray-add" aria-label="快速新建日程" aria-expanded={showQuickCreate}
+          onClick={() => setShowQuickCreate(true)}><Plus size={17} /></button>
+        <button className="icon-action" aria-label="隐藏小窗" title="隐藏小窗（点托盘图标可再次打开）" onClick={() => void hidePopup()}><X size={16} /></button>
+      </header>
+      <SyncAlert />
+      <UpdateNotice />
+      {busyHint && <div className="calendar-hint" role="status">他人的日程仅显示忙碌状态</div>}
+      <div className="tray-list">
+        {showQuickCreate && <QuickCreate date={baseDate}
+          onDateChange={date => { followToday.current = false; setBaseDate(date); }}
+          onClose={() => setShowQuickCreate(false)} />}
         {days.map((day) => {
           const dayEvents = getEventsForDay(day);
           return (
             <div key={day.toISOString()}>
-              <div
-                className="text-xs font-medium px-2 py-1.5 sticky top-0"
-                style={{
-                  color: isSameDay(day, new Date()) ? "var(--accent)" : "var(--text-tertiary)",
-                  background: "var(--bg-secondary)",
-                }}
-              >
-                {isSameDay(day, new Date()) ? "今天" : format(day, "M月d日 EEE", { locale: zhCN })}
-                {dayEvents.length > 0 && (
-                  <span className="ml-1" style={{ color: "var(--text-tertiary)" }}>({dayEvents.length})</span>
-                )}
+              <div className="tray-section" data-today={isSameDay(day, new Date())}>
+                {isSameDay(day, new Date()) ? "今天" : format(day, "M月d日 EEE", {locale: zhCN})}
+                {dayEvents.length > 0 && <span>{dayEvents.length} 项</span>}
               </div>
               {dayEvents.length === 0 ? (
                 <div className="text-xs px-3 py-2" style={{ color: "var(--text-tertiary)" }}>
@@ -279,61 +160,14 @@ export function TrayPopup() {
         })}
       </div>
 
-      {/* 状态行：在线/离线、待同步数、最近错误摘要、立即同步 */}
-      <SyncStatusRow />
+      <footer className="tray-foot glass">
+        <SyncStatus compact onOpen={conflict => conflict ? setShowConflicts(true) : setSettings("sync")} />
+        <button className="open-calendar" onClick={() => void openMain()}><Calendar size={15} />完整日历</button>
+        <button className="icon-action" aria-label="设置" onClick={() => setSettings("profile")}><SettingsIcon size={16} /></button>
+      </footer>
 
-      {/* Footer */}
-      <div
-        className="shrink-0 flex items-center justify-between px-4 py-2 border-t"
-        style={{ borderColor: "var(--border)" }}
-      >
-        <div className="flex items-center gap-1.5">
-          <button
-            className="flex items-center gap-1.5 pressable"
-            aria-label={syncStatus === "conflict" ? "查看同步冲突" : "同步状态"}
-            onClick={() => syncStatus === "conflict" && setShowConflicts(true)}
-          >
-            <div
-              className="w-2 h-2 rounded-full"
-              style={{
-                background: syncStatus === "local" ? "#8E8E93" : syncStatus === "synced" ? "#10B981" : syncStatus === "syncing" ? "#F59E0B" : syncStatus === "conflict" ? "#F97316" : "var(--danger)",
-              }}
-            />
-            <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-              {syncStatus === "local" ? "本地" : syncStatus === "synced" ? "已同步" : syncStatus === "syncing" ? "同步中" : syncStatus === "conflict" ? "有冲突" : syncStatus === "error" ? "同步失败" : "离线"}
-              {pendingCount > 0 && ` (${pendingCount} 待同步)`}
-            </span>
-          </button>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            className="text-xs pressable flex items-center gap-1"
-            style={{ color: "var(--text-tertiary)" }}
-            onClick={async () => {
-              // 通过 Tauri 打开完整日历窗口；纯浏览器环境下退化为 hash 路由
-              const ok = await showMainWindow();
-              if (!ok) window.location.hash = "#/main";
-            }}
-          >
-            <Calendar size={12} />
-            日历
-          </button>
-          <button
-            className="text-xs pressable"
-            style={{ color: "var(--text-tertiary)" }}
-            aria-label="设置"
-            onClick={() => setShowSettings(true)}
-          >
-            <SettingsIcon size={12} />
-          </button>
-        </div>
-      </div>
-
-      {/* Settings overlay */}
-      {showSettings && <Settings onClose={() => setShowSettings(false)} />}
-
-      {/* 冲突解决对话框：数据源为持久冲突表 mincal_conflicts */}
-      {showConflicts && <ConflictDialog onClose={() => setShowConflicts(false)} />}
+      {settings && <Settings initialSection={settings} onClose={() => setSettings(null)} />}
+      {showConflicts && conflicts.length > 0 && <ConflictDialog onClose={() => setShowConflicts(false)} />}
 
       {/* 事件编辑器：点击 / 右键 → 编辑，可直接修改标题与时间 */}
       {editorTarget && (
@@ -345,12 +179,12 @@ export function TrayPopup() {
         defaultEntries={() => [
           item("quick_create", "快速新建事件", () => setShowQuickCreate(true)),
           item("open_main", "打开完整日历", () => {
-            void showMainWindow();
+            void openMain();
           }),
           sep(),
-          item("settings", "设置…", () => setShowSettings(true)),
+          item("settings", "设置…", () => setSettings("profile")),
         ]}
       />
-    </div>
+    </main>
   );
 }

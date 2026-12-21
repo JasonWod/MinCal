@@ -1,0 +1,286 @@
+/* Window material and controls. Only large stationary surfaces sample the backdrop. */
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .62; }
+button, input, select, textarea { accent-color: var(--accent); }
+button:focus-visible, [role="button"]:focus-visible { outline-offset: 1px; }
+.calendar-shell, .tray-shell {
+  height: 100dvh;
+  background: var(--wash);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  font-size: 14px;
+}
+.calendar-shell { padding: 12px; gap: 10px; }
+.cal-toolbar, .tray-head, .tray-foot {
+  flex: none;
+  box-shadow: var(--glass-shadow);
+  background-image: linear-gradient(130deg, var(--glint), transparent 24%, transparent 84%, var(--glass-tint));
+}
+.cal-toolbar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  border-radius: 19px;
+  min-height: 56px;
+  padding: 9px 14px;
+}
+.cal-date, .cal-actions, .sync-actions, .sync-summary, .open-calendar, .tray-head, .tray-foot,
+.icon-action, .today-action, .primary-action, .option-strip button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.cal-date { gap: 2px; }
+.cal-date h1 { font-size: 18px; font-weight: 600; margin-left: 8px; line-height: 1.2; }
+.cal-actions { justify-content: flex-end; gap: 10px; }
+.icon-action, .today-action, .primary-action, .sync-summary, .open-calendar {
+  min-height: 34px;
+  border-radius: 12px;
+  font-weight: 500;
+  justify-content: center;
+  transition: background-color .13s ease, transform .15s ease;
+}
+.icon-action { width: 32px; color: var(--text-secondary); }
+.today-action {
+  padding-inline: 14px;
+  background-color: var(--lens);
+  color: var(--accent);
+  box-shadow: var(--glass-shadow);
+  margin-right: 5px;
+}
+.primary-action, .tray-add {
+  padding-inline: 15px;
+  color: var(--on-accent);
+  background: var(--accent);
+  box-shadow: inset 0 1px var(--glint), 0 3px 8px var(--shade);
+}
+.primary-action:hover, .tray-add:hover { filter: brightness(1.08); }
+.icon-action:not(.tray-add):hover, .today-action:hover, .sync-summary:hover, .open-calendar:hover {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+.icon-action:active, .today-action:active { transform: scale(.96); }
+.sync-actions { gap: 2px; }
+.sync-summary { padding: 2px 8px; font-size: 12px; color: var(--text-secondary); }
+.sync-summary[data-state="synced"] svg { color: var(--success); }
+.sync-summary[data-state="error"], .sync-summary[data-state="conflict"], .sync-alert {
+  color: var(--warning);
+  background-color: var(--warning-soft);
+}
+.sync-alert {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  border-radius: 12px;
+}
+.sync-alert span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  max-height: 3em;
+  overflow-y: auto;
+}
+.sync-alert button { text-decoration: underline; }
+.update-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  background: var(--bg-secondary);
+  border-radius: 12px;
+}
+.update-notice span { flex: 1; }
+.update-notice button { color: var(--accent); font-weight: 600; padding: 4px; }
+.calendar-hint {
+  position: absolute;
+  z-index: 30;
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg-secondary);
+  border-radius: 12px;
+  padding: 10px 16px;
+  width: max-content;
+  max-width: 92%;
+  font-size: 13px;
+  box-shadow: var(--shadow-popup);
+  pointer-events: none;
+}
+.view-switch, .option-strip {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  padding: 3px;
+  background-color: var(--shade);
+  border-radius: 13px;
+  box-shadow: inset 0 1px 2px var(--shade), 0 1px var(--glint);
+}
+.view-switch { border-radius: 30px; }
+.view-switch::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: inherit;
+  box-shadow: var(--glass-shadow), 0 2px 5px var(--shade);
+  background: linear-gradient(150deg, var(--glint), transparent 62%), var(--lens);
+  transition: transform .22s cubic-bezier(.2,.82,.3,1.15);
+  pointer-events: none;
+}
+.view-switch[data-view="timeGridWeek"]::before { transform: translateX(100%); }
+.view-switch[data-view="timeGridDay"]::before { transform: translateX(200%); }
+[data-material="solid"] :is(.cal-toolbar, .tray-head, .tray-foot),
+[data-material="solid"] .view-switch::before { background-image: none; }
+.view-switch button, .option-strip button {
+  flex: 1;
+  position: relative;
+  justify-content: center;
+  border-radius: 11px;
+  color: var(--text-secondary);
+  min-height: 30px;
+  font-size: 13px;
+}
+.view-switch button { min-width: 54px; border-radius: inherit; }
+.view-switch button:is(:hover,[aria-pressed="true"]), .option-strip button:hover { color: var(--accent); }
+.view-switch button[aria-pressed="true"] { font-weight: 650; }
+.option-strip button[aria-pressed="true"] {
+  background: var(--lens);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--glass-shadow);
+}
+@media (max-width: 990px) {
+  .cal-date h1 { font-size: 16px; margin-left: 4px; }
+  .cal-actions { gap: 5px; }
+  .view-switch button { min-width: 44px; }
+}
+@media (max-width: 860px) {
+  .cal-toolbar { grid-template-columns: 1fr auto; gap: 8px; }
+  .cal-actions { grid-column: 2; grid-row: 1; }
+  .view-switch { grid-column: 1 / -1; justify-self: center; }
+}
+@media (max-width: 585px) {
+  .cal-date { grid-column: 1 / -1; }
+  .cal-actions { grid-column: 2; grid-row: 2; }
+  .view-switch { grid-column: 1; justify-self: start; }
+  .view-switch button { min-width: 32px; }
+  .cal-toolbar { padding: 8px; }
+  .primary-action { padding: 5px 8px; }
+  .sync-summary { padding-inline: 2px; }
+}
+
+/* Compact tray. Keep the date, navigation and footer outside the scrolling list. */
+.tray-shell { border-radius: 20px; box-shadow: inset 0 0 0 1px var(--glint); }
+.tray-head, .tray-foot { padding: 7px 12px; gap: 3px; }
+.tray-head { min-height: 50px; }
+.tray-date { flex: 1; cursor: move; white-space: nowrap; }
+.tray-date b { font-size: 16px; font-weight: 650; }
+.tray-date span { margin-left: 5px; color: var(--text-secondary); font-size: 12px; }
+.tray-shell :is(.today-action, .icon-action, .sync-summary, .open-calendar) {
+  min-height: 29px;
+  font-size: 12px;
+  border-radius: 10px;
+}
+.tray-shell .icon-action { width: 28px; padding: 0; }
+.tray-shell .today-action { margin-right: 0; padding-inline: 9px; }
+.tray-shell .tray-add { margin-inline: 2px; }
+.tray-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background-color: var(--reading);
+  padding: 0 10px 10px;
+}
+.tray-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 9px 6px 5px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.tray-section[data-today="true"] { color: var(--accent); }
+.tray-section span { font-weight: 400; color: var(--text-tertiary); }
+.tray-section::after { content: ""; flex: 1; height: 1px; background: var(--grid); }
+.tray-event { min-height: 42px; margin: 2px 0; transition: background-color .14s; }
+.tray-event:hover { background-color: var(--accent-soft); }
+.tray-event:active { transform: none; }
+.tray-event .event-bar { align-self: stretch; height: auto; }
+.tray-foot { min-height: 44px; }
+.open-calendar { margin-left: auto; padding-inline: 5px; font-weight: 550; }
+.tray-foot .sync-summary { padding: 2px 4px; }
+.quick-create { margin-top: 8px; }
+.quick-create :is(input,select) { min-width: 0; }
+@media (max-width: 335px) {
+  .tray-date span { display: none; }
+  .tray-head, .tray-foot { padding-inline: 8px; }
+}
+
+/* Dialog material is applied to the shell only. Form fields keep their solid base. */
+[role="dialog"], [data-ctx-menu] {
+  background: var(--panel-bg) !important;
+  backdrop-filter: var(--glass-blur);
+  border-color: var(--glint) !important;
+  box-shadow: var(--glass-shadow), var(--shadow-popup) !important;
+}
+[role="dialog"] { animation: present .18s ease-out; }
+@keyframes present {
+  from { opacity: .65; transform: translateY(5px); }
+}
+[role="dialog"] :is(input,textarea,select) { min-width: 0; }
+[role="dialog"] .text-white { color: var(--on-accent); }
+[role="dialog"] [aria-label^="关闭"] {
+  min-width: 28px;
+  min-height: 28px;
+  display: grid;
+  place-items: center;
+}
+[role="dialog"] [aria-label^="关闭"]:hover { color: var(--accent) !important; }
+.settings-tabs { margin: 0 16px 14px; flex-shrink: 0; }
+.settings-tabs button { font-size: 12px; }
+.appearance-panel { font-size: 13px; }
+.appearance-panel h3 { margin-block: 12px 6px; font-weight: 600; }
+.appearance-panel p { font-size: 12px; }
+.appearance-preview { background: var(--wash); padding: 16px; border-radius: 14px; }
+.preview-surface {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  padding: 10px 14px;
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  border-radius: 12px;
+  font-weight: 550;
+}
+.preview-surface span:first-child { color: var(--accent); }
+.preview-surface small { grid-column: 2; color: var(--text-secondary); }
+.mincal-conflict-column { overflow-wrap: anywhere; }
+@media (max-width: 450px) {
+  [role="dialog"] .grid:has(input[type="datetime-local"]), [data-testid="conflict-columns"] { grid-template-columns: 1fr; }
+  [role="dialog"] .color-swatch { width: 25px; height: 25px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+[data-motion="reduced"] :is(*, *::before, *::after), [data-motion="reduced"] *::before, [data-motion="reduced"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+@media (forced-colors: active) {
+  :root { --glass-blur: none !important; --wash: Canvas; }
+  button, [role="dialog"], [aria-pressed="true"] { border: 1px solid ButtonText; }
+  [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .view-switch::before { display: none; }
+}

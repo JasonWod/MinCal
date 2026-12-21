@@ -1,58 +1,11 @@
-"""US-014 并发与负载验证脚本（B01+B02）。
+"""US-014 concurrency and load checks. Run only against disposable test data.
 
-三种运行模式（互斥，优先级 --smoke > --base-url > 默认 PG 直连）：
-  1) --smoke                    sqlite+aiosqlite 内存库跑通 生成/推送/冲突 最小路径
-  2) --base-url URL              对接真实 HTTP 服务（POST /sync/push + PUT /events/{id}?If-Match=）
-  3) 默认（两者都不给）           PG 直连：要求环境变量 DATABASE_URL
+PostgreSQL: set MINCAL_TEST_DATABASE_URL (postgresql+asyncpg); each run owns
+a fresh schema. --base-url targets a disposable HTTP instance and leaves test
+events there. --smoke uses SQLite in memory and checks sequential behavior
+only. See tests/test_event_concurrency.py for controlled PostgreSQL ordering.
 
-参数：
-  --events N           每个参与者会话推送的事件数（默认 1000）
-  --participants M       并发参与者会话数（默认 100），总负载 = events x participants
-  --batch-size K         每次 /sync/push 提交的操作条数（默认 100）
-  --pg-timeout SEC        PG 探测连接超时秒数（默认 5）
-  --token / --username+--password
-                       HTTP 模式凭据；只登录一次，令牌被所有并发会话复用
-                       （登录接口有 LoginGuard 限速，禁止每会话重复登录）
-
-SKIP 语义（验收标准 3）：
-  环境变量 DATABASE_URL 未设置、或 PG 连接失败时，打印 SKIP 与运行指引，
-  退出码 0（视为“环境不具备，跳过”而非脚本失败）。
-
-退出码：0 = 成功或 SKIP；1 = 负载/冲突断言失败；2 = 用法错误（缺凭据/参数非法）。
-
-实际运行输出（2026-12-17，Windows cmd，backend\.venv，subprocess 实测退出码）：
-
-  $ load_test.py                        # DATABASE_URL 未设置
-  [SKIP] 无法执行真实负载测试：环境变量 DATABASE_URL 未设置
-  运行指引：docker compose up -d / set DATABASE_URL=postgresql+asyncpg://... / --base-url ... --token <JWT> / --smoke
-  -> 退出码 0
-
-  $ set DATABASE_URL=postgresql+asyncpg://mincal:secret@192.168.2.2:5432/mincal
-  $ load_test.py --pg-timeout 3          # PG 不可达
-  [SKIP] 无法执行真实负载测试：PostgreSQL 连接失败：TimeoutError:
-  -> 退出码 0
-
-  $ load_test.py --smoke --events 3 --participants 2
-  == MinCal 冒烟测试（smoke/sqlite，2 参与者 x 3 事件） ==
-    冲突用例：会话A(version=7)=updated，会话B(version=6)=conflict
-      -> PASS（仅一个成功，另一个收到版本冲突标记）
-  elapsed=0.02s throughput=396.9 ops/s
-  total_receipts=6 success=6 errors=0 error_rate=0.00%
-  status_breakdown={'created': 6}  conflict_case=PASS
-  -> 退出码 0
-
-  退出码矩阵：DATABASE_URL 未设置=0（SKIP）；PG 不可达=0（SKIP）；
-  HTTP 模式缺凭据=2；--events 0=2；smoke 成功=0。
-
-本机无法实测的限制（诚实记录）：
-  - 本机连不上 192.168.2.2:5432 且无 Docker，PG 直连模式与 --base-url
-    真实服务模式均未实际跑过，仅完成代码路径走查 + sqlite 冒烟等价验证。
-  - Event.rrule_exdate 是 PG 专有 ARRAY 类型、版本号取自 PG 序列
-    event_version_seq：sqlite 冒烟模式必须先把列类型换成通用 Uuid/Text、
-    并注入内存自增版本号，才能 create_all（见 _patch_models_for_sqlite）。
-  - sqlite 内存库使用 StaticPool 单连接，多个“并发会话”实际在同一连接上
-    串行执行，只验证版本冲突判定（lww_is_stale）的正确性，
-    不代表真实 PG 行级并发与吞吐。
+Exit 0 = pass or explicit SKIP, 1 = failed assertion, 2 = incorrect arguments.
 """
 from __future__ import annotations
 
@@ -70,7 +23,7 @@ from pathlib import Path
 # 让脚本可以 import backend 包（脚本位于 backend/scripts/ 下）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-SUCCESS_STATUSES = {"created", "already_exists", "updated", "deleted", "already_deleted"}
+SUCCESS_STATUSES = {"created"}
 
 
 class Stats:
@@ -79,7 +32,10 @@ class Stats:
     def __init__(self):
         self.counts: Counter = Counter()
 
-    def add(self, results):
+    def add(self, results, chunk):
+        if [r.get("id") for r in results] != [c["data"]["id"] for c in chunk]:
+            self.counts["receipt_mismatch"] += len(chunk)
+            return
         for r in results:
             self.counts[r.get("status", "unknown")] += 1
 
@@ -94,15 +50,7 @@ class Stats:
 
 def _print_skip(reason: str) -> int:
     print("[SKIP] 无法执行真实负载测试：" + reason)
-    print("运行指引：")
-    print("  1) Docker 启动（项目根目录）：docker compose up -d   # mincal-server，端口 28091")
-    print("     或单独准备 PostgreSQL 后设置连接串（环境变量 DATABASE_URL），例如：")
-    print("       set DATABASE_URL=postgresql+asyncpg://mincal:<密码>@192.168.2.2:5432/mincal")
-    print("       backend\\.venv\\Scripts\\python.exe backend\\scripts\\load_test.py --events 1000 --participants 100")
-    print("  2) 或启动后端服务后用 HTTP 模式：")
-    print("       backend\\.venv\\Scripts\\python.exe backend\\scripts\\load_test.py --base-url http://127.0.0.1:28091 --token <JWT>")
-    print("  3) 无任何数据库环境时，可跑最小冒烟路径：")
-    print("       backend\\.venv\\Scripts\\python.exe backend\\scripts\\load_test.py --smoke --events 20 --participants 3")
+    print("请将 MINCAL_TEST_DATABASE_URL 指向独立临时 PostgreSQL 测试库，或使用 --smoke。")
     return 0
 
 
@@ -186,21 +134,20 @@ async def _run_load_phase(session_factory, names, args):
                         "visibility": "busy",
                     }})
                 resp = await push_changes(chunk, db, user)
-                stats.add(resp["results"])
+                stats.add(resp["results"], chunk)
                 if (b + 1) % progress_every == 0 or b + 1 == total_batches:
                     print(f"  [{name}] 进度 {(b + 1) * 100 // total_batches}%（{b + 1}/{total_batches} 批）")
 
-    await asyncio.gather(*(one(n) for n in names))
+    if args.smoke:
+        for name in names:
+            await one(name)
+    else:
+        await asyncio.gather(*(one(n) for n in names))
     return stats
 
 
-async def _run_conflict_direct(session_factory, username):
-    """冲突用例（直连模式）：两会话携带不同 version 并发 update 同一事件。
-
-    会话 A 携带服务器当前版本 v（应 updated），会话 B 携带 v-1（必然陈旧）。
-    无论两者交错顺序如何，B 读到的服务端版本只会是 v 或 v+1，
-    v-1 恒小于二者，故断言【恰好一个 updated、一个 conflict】是确定性的。
-    """
+async def _run_conflict_direct(session_factory, username, *, smoke=False):
+    """Two writers start from the same known version and submit different titles."""
     from sqlalchemy import select
     from app.db.models import User, Event
     from app.sync.router import push_changes
@@ -230,10 +177,16 @@ async def _run_conflict_direct(session_factory, username):
             )
             return resp["results"][0]["status"]
 
-    statuses = await asyncio.gather(updater("conflict-A", v), updater("conflict-B", v - 1))
+    titles = ["conflict-A", "conflict-B"]
+    if smoke:
+        statuses = [await updater(tag, v) for tag in titles]
+    else:
+        statuses = await asyncio.gather(*(updater(tag, v) for tag in titles))
     ok = sorted(statuses) == ["conflict", "updated"]
-    print(f"  冲突用例：会话A(version={v})={statuses[0]}，会话B(version={v - 1})={statuses[1]}"
-          f" -> {'PASS（仅一个成功，另一个收到版本冲突标记）' if ok else 'FAIL'}")
+    async with session_factory() as db:
+        final = await db.get(Event, uuid.UUID(eid))
+        ok = ok and final.version > v and final.title == titles[statuses.index("updated")]
+    print(f"  相同基线 v={v}：{statuses} -> {'PASS' if ok else 'FAIL'}")
     return ok
 
 
@@ -252,35 +205,30 @@ def _print_summary(mode: str, args, stats: Stats, elapsed: float, conflict_ok: b
     print(f"conflict_case={'PASS' if conflict_ok else 'FAIL'}")
 
 
-async def _pg_main(args) -> int:
-    """PG 直连模式：要求 DATABASE_URL；表结构走应用自带 init_db（幂等）。"""
-    from sqlalchemy import text
-    from app.db.init_db import init_db
-    from app.db.session import AsyncSessionLocal
+def _passed(args, stats, conflict_ok):
+    return conflict_ok and stats.errors == 0 and stats.total == args.participants * args.events
+
+
+async def _pg_main(args, url) -> int:
+    from sqlalchemy import func, select
+    from app.db.models import Event
+    from scripts.isolated_db import isolated_database
 
     print(f"== MinCal 负载测试（pg-direct，{args.participants} 参与者 x {args.events} 事件） ==")
-    # init_db 幂等：建表 + 补列迁移 + event_version_seq 序列（与后端启动行为一致）
-    await init_db()
-
-    names = await _ensure_participant_users(AsyncSessionLocal, "mincal-load", args.participants)
-    t0 = time.perf_counter()
-    stats = await _run_load_phase(AsyncSessionLocal, names, args)
-    elapsed = time.perf_counter() - t0
-
-    ok = await _run_conflict_direct(AsyncSessionLocal, names[0])
-
-    # 清理：删除本次参与者名下的事件与用户（LIKE 前缀同时清掉历史残留）
-    async with AsyncSessionLocal() as db:
-        await db.execute(text(
-            "DELETE FROM events WHERE owner_id IN "
-            "(SELECT id FROM users WHERE username LIKE 'mincal-load-%')"
-        ))
-        await db.execute(text("DELETE FROM users WHERE username LIKE 'mincal-load-%'"))
-        await db.commit()
-    print("  已清理测试用户与事件（username LIKE 'mincal-load-%'）")
-
-    _print_summary("pg-direct", args, stats, elapsed, ok)
-    return 0 if ok else 1
+    async with isolated_database(url) as sessions:
+        names = await _ensure_participant_users(sessions, "mincal-load", args.participants)
+        t0 = time.perf_counter()
+        stats = await _run_load_phase(sessions, names, args)
+        elapsed = time.perf_counter() - t0
+        async with sessions() as db:
+            count, distinct_versions = (await db.execute(select(
+                func.count(Event.id), func.count(func.distinct(Event.version))
+            ))).one()
+        print(f"  实际写入 {count} 条，独立版本号 {distinct_versions} 个")
+        persisted = count == distinct_versions == args.participants * args.events
+        ok = await _run_conflict_direct(sessions, names[0])
+        _print_summary("pg-direct", args, stats, elapsed, ok)
+        return 0 if persisted and _passed(args, stats, ok) else 1
 
 
 async def _http_main(args) -> int:
@@ -328,15 +276,14 @@ async def _http_main(args) -> int:
                 if r.status_code != 200:
                     stats.counts[f"http_{r.status_code}"] += len(chunk)
                 else:
-                    stats.add(r.json()["results"])
+                    stats.add(r.json()["results"], chunk)
                 if (b + 1) % progress_every == 0 or b + 1 == total_batches:
                     print(f"  [participant-{pid}] 进度 {(b + 1) * 100 // total_batches}%")
 
         await asyncio.gather(*(one(i) for i in range(args.participants)))
         elapsed = time.perf_counter() - t0
 
-        # 冲突用例：先建一个事件，再两个并发 PUT，If-Match 携带不同版本。
-        # PUT 是服务端真乐观锁（if_match_conflicts -> 409）；版本不同 => 恰好一个 200 一个 409。
+        # Both devices edit the same previously observed version.
         probe_id = str(uuid.uuid4())
         start = datetime.now(timezone.utc)
         r = await client.post("/sync/push", json=[{"op": "create", "data": {
@@ -350,43 +297,20 @@ async def _http_main(args) -> int:
             return 2
         v = int(receipt.get("version") or 1)
 
-        async def put(ver):
+        async def put(tag):
             rr = await client.put(
-                f"/events/{probe_id}", json={"title": f"probe-{ver}"},
-                params={"If-Match": str(ver)},
+                f"/events/{probe_id}", json={"title": f"probe-{tag}"},
+                params={"If-Match": str(v)},
             )
             return rr.status_code
 
-        codes = await asyncio.gather(put(v), put(v - 1))
+        codes = await asyncio.gather(put("A"), put("B"))
         ok = sorted(codes) == [200, 409]
-        print(f"  冲突用例：会话A(If-Match={v})={codes[0]}，会话B(If-Match={v - 1})={codes[1]}"
+        print(f"  冲突用例：会话A(If-Match={v})={codes[0]}，会话B(If-Match={v})={codes[1]}"
               f" -> {'PASS' if ok else 'FAIL（期望恰好一个 200 与一个 409）'}")
 
     _print_summary("http", args, stats, elapsed, ok)
-    return 0 if ok else 1
-
-
-def _simulated_smoke(args) -> int:
-    """aiosqlite 不可用时的降级：纯内存版本号模拟（不触数据库，明确标注）。"""
-    from app.authz import lww_is_stale
-
-    print("[LIMIT] aiosqlite/SQLite 不可用，降级为纯内存版本号模拟（不触数据库，仅验证版本判定语义）")
-    counter = itertools.count(1)
-    stats = Stats()
-    t0 = time.perf_counter()
-    for _ in range(args.participants * args.events):
-        next(counter)
-        stats.counts["created"] += 1
-    elapsed = time.perf_counter() - t0
-
-    v = next(counter)
-    a_ok = not lww_is_stale(v, v)
-    b_conflict = lww_is_stale(v - 1, v)
-    ok = a_ok and b_conflict
-    print(f"  冲突用例（模拟）：会话A(version={v})={'updated' if a_ok else 'stale'}，"
-          f"会话B(version={v - 1})={'conflict' if b_conflict else 'updated'} -> {'PASS' if ok else 'FAIL'}")
-    _print_summary("smoke-simulated", args, stats, elapsed, ok)
-    return 0 if ok else 1
+    return 0 if _passed(args, stats, ok) else 1
 
 
 async def _smoke_main(args) -> int:
@@ -394,7 +318,7 @@ async def _smoke_main(args) -> int:
     try:
         import aiosqlite  # noqa: F401
     except ImportError:
-        return _simulated_smoke(args)
+        return _print_skip("SQLite 冒烟需要 aiosqlite")
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from sqlalchemy.pool import StaticPool
@@ -411,17 +335,21 @@ async def _smoke_main(args) -> int:
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-    except Exception as exc:  # noqa: BLE001 - 建表失败即降级，不静默吞掉
-        print(f"[LIMIT] sqlite 建表失败（{type(exc).__name__}: {exc}），降级为内存模拟")
+    except Exception:
         await engine.dispose()
-        return _simulated_smoke(args)
+        raise
 
     # 内存自增版本号替代 PG 序列 event_version_seq（仅本进程内生效）
     counter = itertools.count(1)
 
-    async def fake_next_version():
+    async def fake_next_version(db):
         return next(counter)
 
+    async def fake_lock(db):
+        pass
+
+    real_lock = sync_router.lock_event_writes
+    sync_router.lock_event_writes = fake_lock
     real_next = sync_router.next_version
     sync_router.next_version = fake_next_version
 
@@ -432,13 +360,14 @@ async def _smoke_main(args) -> int:
         t0 = time.perf_counter()
         stats = await _run_load_phase(session_factory, names, args)
         elapsed = time.perf_counter() - t0
-        ok = await _run_conflict_direct(session_factory, names[0])
+        ok = await _run_conflict_direct(session_factory, names[0], smoke=True)
     finally:
         sync_router.next_version = real_next
+        sync_router.lock_event_writes = real_lock
         await engine.dispose()
 
     _print_summary("smoke/sqlite", args, stats, elapsed, ok)
-    return 0 if ok else 1
+    return 0 if _passed(args, stats, ok) else 1
 
 
 def _parse_args(argv=None):
@@ -469,13 +398,13 @@ def main(argv=None) -> int:
         return asyncio.run(_smoke_main(args))
     if args.base_url:
         return asyncio.run(_http_main(args))
-    url = os.environ.get("DATABASE_URL")
+    url = os.environ.get("MINCAL_TEST_DATABASE_URL")
     if not url:
-        return _print_skip("环境变量 DATABASE_URL 未设置")
+        return _print_skip("环境变量 MINCAL_TEST_DATABASE_URL 未设置")
     reachable, err = asyncio.run(_pg_probe(url, args.pg_timeout))
     if not reachable:
         return _print_skip(f"PostgreSQL 连接失败：{err}")
-    return asyncio.run(_pg_main(args))
+    return asyncio.run(_pg_main(args, url))
 
 
 if __name__ == "__main__":
