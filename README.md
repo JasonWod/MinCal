@@ -1,38 +1,38 @@
-# MinCal - 团队日历同步工具
+# MinCal
 
-Windows 桌面日历，支持纯本机使用和自托管团队同步。
+Windows 桌面日历，支持本机离线使用和自托管团队同步。
 
-## 功能
+**[下载 v0.4.0 · Windows x64 安装包](https://github.com/JasonWod/MinCal/releases/download/v0.4.0/MinCal_0.4.0_x64-setup.exe)** · [发布说明](https://github.com/JasonWod/MinCal/releases/tag/v0.4.0) · [更新记录](CHANGELOG.md) · [服务端更新命令](#服务端命令行)
 
-- 📅 **托盘弹出层**：右下角系统托盘，点击弹出今日+近几天日程
-- 🖥️ **完整日历窗口**：月/周/日视图，FullCalendar 驱动
-- 🔄 **实时双向同步**：团队成员修改日程，所有人实时更新
-- 📴 **离线可用**：断网时本地 IndexedDB 缓存，恢复后自动同步
-- 🎨 **外观** 支持液态玻璃、实色、深浅主题和减少动态效果
+## 快速开始
 
-## 架构
+1. 下载 `MinCal_0.4.0_x64-setup.exe` 并安装。**从 v0.1.9 升级可直接安装 v0.4.0**，无需中间版本。请先保存编辑内容并从托盘退出旧客户端。
+2. 打开日历即可在本机创建日程，无需账号。托盘可快速查看三天日程，主窗口支持月、周、日视图。
+3. 在「设置 → 外观」选择液态玻璃、自动或实色材质，可切换深浅主题和减少动态效果。两个窗口共享外观偏好。
+4. 团队用户在「设置 → 同步设置」填写服务器地址，例如 `http://<服务器IP>:28091`。离线修改会保存在本机，重连后上传。遇到同步冲突可对照本地和服务器内容再选择。
 
+![MinCal v0.4.0 浅色液态玻璃周视图，使用示例日程](docs/screenshots/week-v0.4.0.png)
+
+<details>
+<summary>查看深色托盘和安装包校验信息</summary>
+
+![MinCal v0.4.0 深色托盘窗口](docs/screenshots/tray-v0.4.0.png)
+
+安装包的 SHA-256 见 [v0.4.0 发布说明](https://github.com/JasonWod/MinCal/releases/tag/v0.4.0)。在下载目录用 PowerShell 计算并核对。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\MinCal_0.4.0_x64-setup.exe
 ```
-Windows Client (Tauri 2 + React)  ←→  FastAPI Backend (Docker)  ←→  PostgreSQL
-   托盘弹出层 + 完整窗口                   REST + WebSocket            事件存储
-```
 
-## 给普通用户：直接下载安装
+发布页上的 `.exe.sig` 和 `latest.json` 供应用内更新使用，手动安装只需下载 `.exe`。本版提供 Tauri 更新签名，未附加 Windows Authenticode 发布者签名。
 
-到 **Releases** 页面取包，不需要装任何开发环境：
-https://github.com/JasonWod/MinCal/releases
-
-- **安装包** `MinCal_<版本>_x64-setup.exe`：双击安装，带开始菜单/桌面快捷方式。正式版由签名发布流程提供。
-- **便携版** `MinCal-<版本>-windows-x64.zip`（免安装，含 `MinCal.exe` + `WebView2Loader.dll` + `libunwind.dll` + 证书与说明）：目前由**本地打包**产出，暂不在 CI/Releases 里；需要的话按下方"本地构建"自行组装。
-
-装好后首次启动，在 **设置** 里填服务器地址，形如 `http://<服务器IP>:28091`。
-旧版本里填过的 `:8091` 会在启动时**自动改写**成 `:28091`，不用手动重填。
+</details>
 
 ## 升级已有安装
 
 ### Windows 客户端
 
-从 0.3.x 或更早版本升级时，先手动运行一次 0.4.0 安装包。此后主窗口启动约 5 秒后及每 24 小时通过 GitHub Releases 检查一次正式版。检查更新与日程同步相互独立。需要纯离线使用时，可在「设置 → 工作区」关闭自动检查。
+从 v0.4.0 起支持应用内更新。此后主窗口启动约 5 秒后及每 24 小时通过 GitHub Releases 检查一次正式版。检查更新与日程同步相互独立。需要纯离线使用时，可在「设置 → 工作区」关闭自动检查。
 
 - 点击「下载」后，客户端验证更新签名和签名覆盖的版本号。确认「退出并安装」后才会启动安装包。主窗口或托盘有表单时，请先保存或关闭表单。
 - 点击「稍后」可在「设置 → 工作区」再次查看。已下载的安装包只留在本次进程中。便携版使用此功能会启动安装版安装程序。
@@ -41,6 +41,15 @@ https://github.com/JasonWod/MinCal/releases
 ### 服务端命令行
 
 适用于本仓库的单实例 Docker Compose 部署。主机需有 Python 3.10+、带 BuildKit 的 Docker、Compose v2，以及 GitHub 网络访问。从项目根目录执行，沿用当前 Compose 文件、项目名和 `.env`。更新前备份 PostgreSQL，避开正在编辑日程的时段。
+
+**从 v0.1.9 首次升级**时，旧项目中还没有更新脚本。在原部署目录中先取得本版脚本，保留现有配置。旧版服务的接口可能把版本报告为 `0.1.0`。
+
+```bash
+mkdir -p scripts
+curl -fL https://raw.githubusercontent.com/JasonWod/MinCal/v0.4.0/scripts/update_server.py -o scripts/update_server.py
+```
+
+已有更新脚本的部署可直接执行以下命令。第二条会安装最新正式版，第三条用于指定版本，两种升级方式任选一种。
 
 ```bash
 python3 scripts/update_server.py --check
@@ -52,7 +61,7 @@ python3 scripts/update_server.py --version 0.4.0 --wait 120
 默认查询 GitHub 最新正式版。相同或更低版本会跳过。更新命令从发布标签的 `backend` 目录构建镜像，保留旧镜像，仅重建 `mincal-server`。脚本通过容器内的健康接口和 OpenAPI 版本复核结果。启动失败、健康检查超时或版本不符时尝试恢复旧镜像，更新失败返回非零退出码。
 
 - 可用系统定时任务周期执行更新命令，例如 Linux 下每周日凌晨运行 `0 3 * * 0 cd /opt/MinCal && python3 scripts/update_server.py`。请换成实际路径，并避免并发更新。
-- 命令只更新应用镜像。数据库迁移、源码、脚本和 Compose 文件需独立管理。后续在旧源码目录执行 `docker compose up --build` 会重新构建旧版。应用回退不会撤销数据库变化。
+- 命令只更新应用镜像。数据库迁移、源码、脚本和 Compose 文件需独立管理。后续在旧源码目录执行 `docker compose up --build` 会重新构建旧版。应用回退不会撤销数据库变化。升级后请复核原账号登录、已有日程及跨设备同步。
 - 直接使用 Uvicorn、手建容器或自定义编排的部署，请按原部署流程更新。命令不会自动改动这些服务。
 
 ## 部署后端（任意 Docker 环境）
@@ -117,17 +126,17 @@ uvicorn app.main:app --host 0.0.0.0 --port 28091
 ### 本机 Windows 构建
 
 ```powershell
-# Windows 10/11 x64；前置：Rust（rustup，默认 stable）+ Node.js 18+
+# Windows 10/11 x64，使用 Rust stable 和 Node.js 24
 .\scripts\build-windows.ps1
 # 产出：client\src-tauri\target\release\bundle\nsis\MinCal_<版本>_x64-setup.exe
 ```
 
 ### CI 构建与发布
 
-主分支与 PR 运行前端测试、带 PostgreSQL 的后端测试以及 Windows 构建。测试安装包保存在 Actions Artifacts 中。正式标签还会对最终安装包做 Tauri 更新签名和独立验签，向 GitHub Release 提供安装包、同名 `.sig` 和 `latest.json`。
+主分支与 PR 运行前端测试、带 PostgreSQL 的后端测试以及 Windows 构建。测试安装包保存在 Actions Artifacts 中。维护者可选用本机签名发布或 GitHub Actions 自动签名发布。两种方式都要对最终安装包签名，发布安装包、同名 `.sig` 和 `latest.json` 三个文件。
 
-1. 在仓库 Actions Secrets 中配置 `TAURI_SIGNING_PRIVATE_KEY`，内容为与 `tauri.conf.json` 内置公钥配对的私钥文件全文。密钥有口令时另设 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。请离线备份私钥，禁止提交到版本库。更换公钥前需考虑已经安装的客户端仍信任原公钥。
-2. 核对 package.json、两个锁文件、Cargo.toml、tauri.conf.json 和 FastAPI 版本一致。更新 CHANGELOG，先通过测试。正式标签采用 `vX.Y.Z`。缺少更新签名密钥、版本不匹配或验签失败会阻止发布。
+1. 若需自动发布，在仓库 Actions Secrets 中配置 `TAURI_SIGNING_PRIVATE_KEY`，内容为与 `tauri.conf.json` 内置公钥配对的私钥文件全文。密钥有口令时另设 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。请离线备份私钥，禁止提交到版本库。更换公钥前需考虑已经安装的客户端仍信任原公钥。
+2. 核对 package.json、两个锁文件、Cargo.toml、tauri.conf.json 和 FastAPI 版本一致。更新 CHANGELOG，先通过测试。正式标签采用 `vX.Y.Z`。没有配置更新密钥时流水线只生成构建产物，由维护者在本机签名、验签后发布。自动发布时版本不匹配或验签失败会阻止发布。
 3. 如需本机生成清单，先构建并完成可选的 Windows 代码签名，再设置 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向私钥。执行 `python scripts/sign_update.py client/src-tauri/target/release/bundle/nsis/MinCal_0.4.0_x64-setup.exe --tag v0.4.0`。安装了 minisign 命令时可加 `--verify`。签名后不可再修改安装包。
 
 客户端使用 [Tauri 更新插件](https://v2.tauri.app/plugin/updater/)，服务端使用 [Docker Git 构建上下文](https://docs.docker.com/build/concepts/context/)。正式更新源固定为 JasonWod/MinCal 的 GitHub Releases。
